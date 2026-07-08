@@ -233,6 +233,41 @@ Each node starts:
 Clients should send requests to the leader's client port. If a write reaches a follower, the command layer reports
 leader information through the non-leader error path rather than silently applying the write locally.
 
+## Terminal requests with grpcurl
+
+Install `grpcurl` before making requests from the terminal. you can find it at https://github.com/fullstorydev/grpcurl.
+
+The examples below target local node 2 on its client gRPC port, `127.0.0.1:50053`.
+
+```bash
+# SET
+grpcurl -plaintext \
+  -import-path internal/transport/protos \
+  -proto command_events.proto \
+  -d '{"eventId":1001,"type":"SET","key":"demo-key","value":{"stringValue":"hello from node 2"}}' \
+  127.0.0.1:50053 \
+  events.CommandEventClientService/ProcessCommandEvent
+
+# GET
+grpcurl -plaintext \
+  -import-path internal/transport/protos \
+  -proto command_events.proto \
+  -d '{"eventId":1002,"type":"GET","key":"demo-key"}' \
+  127.0.0.1:50053 \
+  events.CommandEventClientService/ProcessCommandEvent
+
+# DELETE
+grpcurl -plaintext \
+  -import-path internal/transport/protos \
+  -proto command_events.proto \
+  -d '{"eventId":1003,"type":"DELETE","key":"demo-key"}' \
+  127.0.0.1:50053 \
+  events.CommandEventClientService/ProcessCommandEvent
+```
+
+Writes must go to the current Raft leader. If node 2 is not the leader, send the same request to the leader's client
+port.
+
 ## Testing
 
 Run the full suite with a writable Go build cache:
