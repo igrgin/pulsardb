@@ -1,14 +1,22 @@
 # PulsarDB
 
-PulsarDB is an experimental Go database with one Raft group and an in-memory keyspace.
+PulsarDB is a Go database with one Raft group and an in-memory keyspace.
+
+## Engineering priorities
+
+- Aim for production reliability. Check client-visible correctness under load and after faults.
+- Label prototypes as experiments. Before adopting an optimization, reproduce the gain
+  against a baseline with the same durability and read guarantees. Report experiments
+  that change those guarantees separately.
+- Breaking API and storage changes are allowed during pre-production. Document their
+  impact under the [compatibility policy](CONTRIBUTING.md#compatibility).
 
 ## Before changing code
 
 - Use the [component map](docs/development.md#follow-the-code) to trace the affected path.
 - Use [disposable clusters](README.md#quick-start). Preserve existing data, even in ignored
   directories. Change only settings under test and record effective values after each restart.
-- For schema, WAL, snapshot or replay changes, explain wire and disk compatibility before
-  editing. Preserve checked-in protobuf bindings until regeneration is reproducible.
+- For schema changes, preserve checked-in protobuf bindings until regeneration is reproducible.
 
 ## Correctness targets by change
 

@@ -11,6 +11,16 @@ Keep changes to the protocol, storage format or consistency defaults
 separate from unrelated refactors. For a performance change, specify the
 workload, baseline and correctness conditions before collecting numbers.
 
+## Compatibility
+
+PulsarDB currently makes no compatibility commitments across versions.
+During pre-production, breaking API and storage format changes are allowed.
+Document which clients need updating or whether a new WAL format requires
+a fresh data directory. Verify that the new version can reopen its own data.
+
+Once a release promises compatibility, implement and test the migration,
+mixed-version operation or rollback paths covered by that promise.
+
 ## Show the result
 
 - Run the [checks for your changes](docs/testing.md#what-ci-runs).
@@ -19,8 +29,8 @@ workload, baseline and correctness conditions before collecting numbers.
 - For database changes, check what a client observes. After a restart,
   read back an overwritten value and confirm a deleted key stays absent.
   Record results for timeouts separately from definite rejections.
-- Document changes to configuration, the client contract, persisted data
-  and mixed-version behavior. Explain upgrade and rollback requirements.
+- Describe changes to configuration, client behavior or persisted data
+  and any steps needed to use the new version.
 
 In the pull request, list the commands and outcomes, the revision tested
 and any limitations. Keep logs small and remove sensitive data. If a

@@ -9,5 +9,6 @@ failure or recovery case, and call out skipped checks or coverage gaps. -->
 
 ## Risks and compatibility
 
-<!-- Describe trade-offs, effects on the wire or disk format, upgrade and
-rollback constraints, and any remaining correctness or performance risks. -->
+<!-- What trade-offs or risks remain? If the API or data format breaks,
+say which clients or data are affected and what to do next. Include upgrade
+and rollback evidence when a compatibility commitment applies. -->

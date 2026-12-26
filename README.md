@@ -1,13 +1,16 @@
 # PulsarDB
 
-PulsarDB is an experimental, in-memory key-value database written in Go.
-One Raft group replicates the entire keyspace. The project began as a thesis
-on distributed databases and is useful for studying how consensus, batching
-and persistence interact.
+PulsarDB is a distributed key-value database written in Go. One Raft group
+replicates the entire in-memory keyspace.
 
-**Use disposable data.** Restart and snapshot scenarios have exposed lost
-writes and stale state. The default read mode can return stale values after
-a leader pause. See [current limits](#current-limits) before running experiments.
+PulsarDB began as a thesis project. Our goal is to make it production-ready
+by scaling throughput, reducing latency and preserving correctness through
+restarts, network faults and leader changes.
+
+**PulsarDB is not ready for production. Use disposable data.**
+Restart and snapshot scenarios have exposed lost writes and stale state.
+The default read mode can return stale values after a leader pause.
+See [current limits](#current-limits) before running experiments.
 
 ![PulsarDB architecture](docs/images/pulsardb-architecture-v2.png)
 
