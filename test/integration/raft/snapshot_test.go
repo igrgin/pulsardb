@@ -9,6 +9,7 @@ import (
 	"pulsardb/internal/storage"
 	commandeventspb "pulsardb/internal/transport/gen/command"
 	"pulsardb/test/integration/helper"
+	"slices"
 	"testing"
 	"time"
 
@@ -35,9 +36,14 @@ func requireSavedSnapshot(t *testing.T, node *helper.TestNode, minIndex uint64, 
 	// Compare with the committed WAL record, independent of Raft's in-memory snapshot.
 	entries, err := wal.EntriesAfter(snap.Metadata.Index - 1)
 	require.NoError(t, err)
-	require.NotEmpty(t, entries)
-	require.Equal(t, snap.Metadata.Index, entries[0].Index)
-	require.Equal(t, entries[0].Term, snap.Metadata.Term)
+	// A replaced suffix can leave an older record at the same index.
+	for _, entry := range slices.Backward(entries) {
+		if entry.Index == snap.Metadata.Index {
+			require.Equal(t, entry.Term, snap.Metadata.Term)
+			return
+		}
+	}
+	t.Fatalf("no WAL entry at snapshot index %d", snap.Metadata.Index)
 }
 
 func requireSnapshotData(t *testing.T, node *helper.TestNode, want map[string]string) {
@@ -171,7 +177,8 @@ func TestAutomaticSnapshotQuorum(t *testing.T) {
 
 func TestAutomaticSnapshotLearnerPromotion(t *testing.T) {
 	cfg := helper.DefaultConfig
-	cfg.SnapCount = 10
+	// Leave room for elections and promotion before the second automatic capture.
+	cfg.SnapCount = 20
 	cfg.PromotionCheckInterval = time.Hour // Promote explicitly after the restart.
 	c := helper.NewCluster(t, &cfg, "info")
 	c.StartNodes(3, 10, false)
@@ -184,14 +191,17 @@ func TestAutomaticSnapshotLearnerPromotion(t *testing.T) {
 	require.NoError(t, c.GetLeader().Coordinator.ProposeAddLearnerNode(ctx, learner, raftAddr, clientAddr))
 
 	// On the learner, only the automatic threshold triggers a local snapshot.
-	checkCapture := func(voters, learners []uint64) {
+	checkCapture := func(voters, learners []uint64) string {
 		t.Helper()
 		node := c.GetNode(learner)
 		before := node.RaftNode.Storage().SnapshotIndex()
-		for i := uint64(0); i < cfg.SnapCount; i++ {
-			require.NoError(t, c.Set(ctx, "k", fmt.Sprintf("value-%d", i)))
+		var lastValue string
+		for i := range cfg.SnapCount {
+			lastValue = fmt.Sprintf("value-%d", i)
+			require.NoError(t, c.Set(ctx, "k", lastValue))
 		}
 		requireSavedSnapshot(t, node, before+cfg.SnapCount, voters, learners)
+		return lastValue
 	}
 
 	voters := []uint64{1, 2, 3}
@@ -200,7 +210,7 @@ func TestAutomaticSnapshotLearnerPromotion(t *testing.T) {
 		return len(c.GetNode(learner).RaftNode.ConfState().Learners) == 1
 	}, 5*time.Second, 20*time.Millisecond)
 	require.NoError(t, c.Set(ctx, "deleted", "before-snapshot"))
-	checkCapture(voters, []uint64{learner})
+	lastValue := checkCapture(voters, []uint64{learner})
 	require.NoError(t, c.Delete(ctx, "deleted"))
 	require.NoError(t, c.WaitForConvergence(5*time.Second))
 	for _, id := range all {
@@ -214,12 +224,16 @@ func TestAutomaticSnapshotLearnerPromotion(t *testing.T) {
 	}
 	_, err = c.WaitForLeader(10 * time.Second)
 	require.NoError(t, err)
-	requireClientValue(t, ctx, c, "k", "value-9")
+	requireClientValue(t, ctx, c, "k", lastValue)
 	_, err = c.GetValue(ctx, "deleted")
 	require.Equal(t, codes.NotFound, status.Code(err))
 
 	leaderID, err := c.WaitForLeaderConvergence(5 * time.Second)
 	require.NoError(t, err)
+	nextAutomatic := make(map[uint64]uint64, len(voters))
+	for _, id := range voters {
+		nextAutomatic[id] = c.GetNode(id).RaftNode.Storage().SnapshotIndex() + cfg.SnapCount
+	}
 	proposer := c.GetNode(leaderID).Coordinator
 	beforePromotion := proposer.LastApplied()
 	require.NoError(t, proposer.PromoteToVoter(ctx, learner, raftAddr, clientAddr))
@@ -249,8 +263,10 @@ func TestAutomaticSnapshotLearnerPromotion(t *testing.T) {
 		}
 	}
 	require.NotNil(t, capturedBy, "no voter saved the promotion at index %d", promotionIndex)
+	require.Less(t, promotionIndex, nextAutomatic[capturedBy.ID],
+		"an automatic snapshot could mask a missing promotion snapshot on voter %d", capturedBy.ID)
 	requireSavedSnapshot(t, capturedBy, promotionIndex, all, nil)
-	requireSnapshotData(t, capturedBy, map[string]string{"k": "value-9"})
+	requireSnapshotData(t, capturedBy, map[string]string{"k": lastValue})
 	checkCapture(all, nil)
 	require.NoError(t, c.Set(ctx, "after-promotion", "ok"))
 	requireClientValue(t, ctx, c, "after-promotion", "ok")

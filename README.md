@@ -110,8 +110,10 @@ wait "${pids[@]}"
 - **Durability.** A node can report progress beyond the state it restored.
   WAL replay can expose superseded writes. Keep an independent record of
   expected results.
-- **Older snapshots.** If a previously configured voter logs
-  `replayed WAL` with `voters=[]`, upgrading cannot reconstruct its membership.
+- **Older snapshots.** Check the `voters` list in the `replayed WAL` log
+  against the last committed membership. Older snapshots can contain an
+  empty list (`voters=[]`) or a stale set of voters. If the list differs,
+  upgrading alone cannot reconstruct the correct membership.
   Stop the affected node and preserve its data directory. For disposable
   tests, start a new cluster in fresh directories. For data you need to keep,
   restore from a verified backup and check membership and values before
