@@ -623,8 +623,7 @@ func (c *Coordinator) SetLastApplied(index uint64) {
 }
 
 func (c *Coordinator) TriggerSnapshot() error {
-	confState := c.node.ConfState()
-	return c.triggerSnapshot(c.LastApplied(), &confState)
+	return c.triggerSnapshot(c.LastApplied())
 }
 
 func (c *Coordinator) UpdateMetrics() {

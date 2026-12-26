@@ -1,6 +1,7 @@
 package helper
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -52,6 +53,7 @@ func allocPort() int {
 type TestClusterConfig struct {
 	TickInterval           time.Duration
 	ElectionTick           int
+	SnapCount              uint64
 	BatchSize              int
 	BatchWait              time.Duration
 	PromotionThreshold     uint64
@@ -183,7 +185,7 @@ func (c *Cluster) StartNode(
 		RaftPeers:              raftPeers,
 		TickInterval:           c.config.TickInterval,
 		Timeout:                5 * time.Second,
-		SnapCount:              1000,
+		SnapCount:              cmp.Or(c.config.SnapCount, uint64(1000)),
 		SendQueueSize:          256,
 		Join:                   join,
 		PromotionThreshold:     c.config.PromotionThreshold,

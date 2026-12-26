@@ -8,7 +8,6 @@ import (
 	"time"
 
 	etcdraft "go.etcd.io/raft/v3"
-	"go.etcd.io/raft/v3/raftpb"
 )
 
 func (c *Coordinator) maybeTriggerSnapshot(appliedIndex uint64) error {
@@ -28,13 +27,13 @@ func (c *Coordinator) maybeTriggerSnapshot(appliedIndex uint64) error {
 			"snapIndex", snapIndex,
 			"snapCount", c.snapCount,
 		)
-		return c.triggerSnapshot(appliedIndex, nil)
+		return c.triggerSnapshot(appliedIndex)
 	}
 
 	return nil
 }
 
-func (c *Coordinator) triggerSnapshot(appliedIndex uint64, confState *raftpb.ConfState) error {
+func (c *Coordinator) triggerSnapshot(appliedIndex uint64) error {
 	start := time.Now()
 
 	if appliedIndex == 0 {
@@ -61,7 +60,9 @@ func (c *Coordinator) triggerSnapshot(appliedIndex uint64, confState *raftpb.Con
 
 	metrics.StorageSnapshotSize.Set(float64(len(data)))
 
-	snap, err := c.node.Storage().CreateSnapshot(appliedIndex, confState, data)
+	// A nil ConfState would reuse the previous snapshot's membership.
+	confState := c.node.ConfState()
+	snap, err := c.node.Storage().CreateSnapshot(appliedIndex, &confState, data)
 	if err != nil {
 		if errors.Is(err, etcdraft.ErrSnapOutOfDate) {
 			slog.Debug("snapshot already exists", "index", appliedIndex)

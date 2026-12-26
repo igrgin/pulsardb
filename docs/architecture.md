@@ -132,11 +132,16 @@ an incorrectly restored store. See [read checks](correctness.md#read-freshness-a
 
 The [snapshot trigger](../internal/raft/coordinator/snapshot.go) compares
 applied progress with the last snapshot index. The default interval is
-30,000 Raft entries. Manual capture supplies the current `ConfState`.
-Automatic capture passes nil, so the resulting metadata can lack current
-voters. The store serializes the whole keyspace. Storage writes and syncs
-a separate file under `snapshot/`, then records metadata in `wal/` and
-syncs the WAL.
+30,000 Raft entries. Automatic and manual snapshots record the current
+voters and learners in Raft's `ConfState`.
+
+When a leader [adds or promotes a peer](../internal/raft/coordinator/apply.go),
+it requests a snapshot at the index of the change. The apply loop waits
+for capture to finish so the image excludes later entries. This can delay
+writes on a large keyspace. Capture skips an empty keyspace.
+
+The store serializes the whole keyspace. Storage writes and syncs a separate
+file under `snapshot/`, then records metadata in `wal/` and syncs the WAL.
 
 Memory compaction and disk reclamation are separate. Saving the snapshot
 removes index mappings through its index. Later `Compact` can fail to find

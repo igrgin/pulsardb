@@ -47,7 +47,7 @@ func TestCoordinator_maybeTriggerSnapshot_NotEnoughDistance_NoOp(t *testing.T) {
 
 func TestCoordinator_triggerSnapshot_AppliedIndexZero_NoOp(t *testing.T) {
 	c := &Coordinator{}
-	if err := c.triggerSnapshot(0, nil); err != nil {
+	if err := c.triggerSnapshot(0); err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
 }
@@ -63,7 +63,7 @@ func TestCoordinator_triggerSnapshot_StoreSnapshotError(t *testing.T) {
 		store: &mockStoreForSnapshot{snapErr: sentinel},
 	}
 
-	err := c.triggerSnapshot(10, nil)
+	err := c.triggerSnapshot(10)
 	if err == nil || !errors.Is(err, sentinel) {
 		t.Fatalf("expected wrapped sentinel, got %v", err)
 	}
@@ -78,7 +78,7 @@ func TestCoordinator_triggerSnapshot_EmptyData_NoOp(t *testing.T) {
 		store: &mockStoreForSnapshot{snapData: nil, lenVal: 0},
 	}
 
-	if err := c.triggerSnapshot(10, nil); err != nil {
+	if err := c.triggerSnapshot(10); err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
 	if w.CreateSnapshotCalled || w.SaveSnapshotCalled || w.CompactCalled {
@@ -96,7 +96,7 @@ func TestCoordinator_triggerSnapshot_SnapOutOfDate_IsIgnored(t *testing.T) {
 		store:     &mockStoreForSnapshot{snapData: []byte("data"), lenVal: 1},
 	}
 
-	if err := c.triggerSnapshot(10, nil); err != nil {
+	if err := c.triggerSnapshot(10); err != nil {
 		t.Fatalf("expected nil, got %v", err)
 	}
 	if !w.CreateSnapshotCalled {
@@ -117,7 +117,7 @@ func TestCoordinator_triggerSnapshot_Success_CompactsUsingSnapCount(t *testing.T
 		store:     &mockStoreForSnapshot{snapData: []byte("data"), lenVal: 1},
 	}
 
-	if err := c.triggerSnapshot(10, nil); err != nil {
+	if err := c.triggerSnapshot(10); err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
 	if !w.CreateSnapshotCalled || !w.SaveSnapshotCalled || !w.CompactCalled {

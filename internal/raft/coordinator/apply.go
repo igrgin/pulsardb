@@ -91,25 +91,28 @@ func (c *Coordinator) applyConfChange(entry raftpb.Entry) {
 		}
 	}
 
-	c.handleConfChangeEffect(cc)
-}
-
-func (c *Coordinator) handleConfChangeEffect(cc raftpb.ConfChange) {
-	isLeader := c.IsLeader()
-	lastApplied := c.LastApplied()
-
 	switch cc.Type {
 	case raftpb.ConfChangeAddNode:
-		c.handleAddNode(cc, isLeader, lastApplied)
+		c.handleAddNode(cc)
 	case raftpb.ConfChangeRemoveNode:
 		c.handleRemoveNode(cc)
+		return
 	case raftpb.ConfChangeAddLearnerNode:
-		c.handleAddLearner(cc, isLeader, lastApplied)
+		c.handleAddLearner(cc)
 	default:
 		slog.Debug("unhandled conf change type",
 			"node_id", c.node.ID(),
 			"type", cc.Type,
 		)
+		return
+	}
+
+	// LastApplied still points to the preceding entry. Capture the new
+	// membership here, before the apply loop can process another entry.
+	if confState != nil && cc.NodeID != c.node.ID() && c.IsLeader() {
+		if err := c.triggerSnapshot(entry.Index); err != nil {
+			slog.Warn("failed to snapshot new member", "peer_id", cc.NodeID, "error", err)
+		}
 	}
 }
 
@@ -232,7 +235,7 @@ func (c *Coordinator) applyLeaderSnapshot(snap raftpb.Snapshot) error {
 	return nil
 }
 
-func (c *Coordinator) handleAddLearner(cc raftpb.ConfChange, isLeader bool, lastApplied uint64) {
+func (c *Coordinator) handleAddLearner(cc raftpb.ConfChange) {
 	if cc.NodeID == c.node.ID() {
 		slog.Info("this node added as learner", "node_id", c.node.ID())
 		return
@@ -256,21 +259,9 @@ func (c *Coordinator) handleAddLearner(cc raftpb.ConfChange, isLeader bool, last
 		"learner_id", cc.NodeID,
 		"raftAddr", raftAddr,
 	)
-
-	if isLeader {
-		confState := c.node.ConfState()
-		if err := c.triggerSnapshot(lastApplied, &confState); err != nil {
-			slog.Warn("failed to trigger snapshot after adding learner",
-				"learner_id", cc.NodeID,
-				"error", err,
-			)
-		} else {
-			slog.Info("triggered snapshot for new learner", "learner_id", cc.NodeID)
-		}
-	}
 }
 
-func (c *Coordinator) handleAddNode(cc raftpb.ConfChange, isLeader bool, lastApplied uint64) {
+func (c *Coordinator) handleAddNode(cc raftpb.ConfChange) {
 	if cc.NodeID == c.node.ID() {
 		slog.Info("this node added as voter", "node_id", c.node.ID())
 		return
@@ -304,20 +295,6 @@ func (c *Coordinator) handleAddNode(cc raftpb.ConfChange, isLeader bool, lastApp
 		"voter_id", cc.NodeID,
 		"raftAddr", raftAddr,
 	)
-
-	if isLeader {
-		go func() {
-			confState := c.node.ConfState()
-			if err := c.triggerSnapshot(lastApplied, &confState); err != nil {
-				slog.Warn("failed to trigger snapshot after adding voter",
-					"voter_id", cc.NodeID,
-					"error", err,
-				)
-			} else {
-				slog.Info("triggered snapshot for new voter", "voter_id", cc.NodeID)
-			}
-		}()
-	}
 }
 
 func (c *Coordinator) handleRemoveNode(cc raftpb.ConfChange) {

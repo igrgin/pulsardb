@@ -5,10 +5,228 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"pulsardb/convert"
+	"pulsardb/internal/storage"
+	commandeventspb "pulsardb/internal/transport/gen/command"
 	"pulsardb/test/integration/helper"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
+
+func requireSnapshotMembership(t *testing.T, node *helper.TestNode, voters, learners []uint64) {
+	t.Helper()
+	storage := node.RaftNode.Storage()
+	ms := storage.RaftStorage()
+	snap, err := ms.Snapshot()
+	require.NoError(t, err)
+	require.NotZero(t, snap.Metadata.Index)
+	require.Equal(t, storage.SnapshotIndex(), snap.Metadata.Index)
+	term, err := ms.Term(snap.Metadata.Index)
+	require.NoError(t, err)
+	require.Equal(t, term, snap.Metadata.Term)
+	require.ElementsMatch(t, voters, snap.Metadata.ConfState.Voters)
+	require.ElementsMatch(t, learners, snap.Metadata.ConfState.Learners)
+}
+
+func requireSnapshotData(t *testing.T, node *helper.TestNode, want map[string]string) {
+	t.Helper()
+	image := storage.NewService()
+	require.NoError(t, image.Restore(node.RaftNode.Storage().SnapshotData()))
+	require.Equal(t, len(want), image.Len())
+	for key, value := range want {
+		got, found := image.Get(key)
+		require.True(t, found, "missing snapshot key %s", key)
+		require.Equal(t, value, got, "snapshot key %s", key)
+	}
+}
+
+func requireClientValue(t *testing.T, ctx context.Context, c *helper.Cluster, key, want string) {
+	t.Helper()
+	got, found, err := c.Get(ctx, key)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, want, got)
+}
+
+func TestAutomaticSnapshotRestart(t *testing.T) {
+	for _, interval := range []uint64{10, 100} {
+		t.Run(fmt.Sprintf("interval-%d", interval), func(t *testing.T) {
+			cfg := helper.DefaultConfig
+			cfg.SnapCount = interval
+			cfg.TickInterval = 20 * time.Millisecond
+			c := helper.NewCluster(t, &cfg, "info")
+			c.StartNodes(1, 5, false)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			node := c.GetNode(1)
+			var atCapture string
+			for i := 1; i <= 12; i++ {
+				value := fmt.Sprintf("value-%d", i)
+				require.NoError(t, c.Set(ctx, "k", value))
+				if node.RaftNode.Storage().HardState().Commit == interval {
+					atCapture = value
+				}
+			}
+
+			if interval == 10 {
+				require.Equal(t, interval, node.RaftNode.Storage().SnapshotIndex())
+				requireSnapshotMembership(t, node, []uint64{1}, nil)
+				requireSnapshotData(t, node, map[string]string{"k": atCapture})
+			} else {
+				require.Zero(t, node.RaftNode.Storage().SnapshotIndex())
+			}
+
+			reopen := func(want string) {
+				t.Helper()
+				require.NoError(t, c.RestartNode(1))
+				require.Equal(t, []uint64{1}, c.GetNode(1).RaftNode.ConfState().Voters)
+				id, err := c.WaitForLeader(5 * time.Second)
+				require.NoError(t, err)
+				require.Equal(t, uint64(1), id)
+				requireClientValue(t, ctx, c, "k", want)
+			}
+			reopen("value-12")
+			require.NoError(t, c.Set(ctx, "k", "value-13"))
+			reopen("value-13")
+		})
+	}
+}
+
+func TestAutomaticSnapshotQuorum(t *testing.T) {
+	for _, available := range []int{2, 1} {
+		t.Run(fmt.Sprintf("%d-of-3", available), func(t *testing.T) {
+			cfg := helper.DefaultConfig
+			cfg.SnapCount = 10
+			cfg.TickInterval = 50 * time.Millisecond
+			c := helper.NewCluster(t, &cfg, "info")
+			c.StartNodes(3, 10, false)
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+
+			// Keep distinct keys on both sides of the snapshot boundary.
+			for i := 1; i <= 12; i++ {
+				require.NoError(t, c.Set(ctx, fmt.Sprintf("k%d", i), fmt.Sprintf("value-%d", i)))
+			}
+			require.NoError(t, c.WaitForConvergence(5*time.Second))
+			voters := []uint64{1, 2, 3}
+			for _, id := range voters {
+				requireSnapshotMembership(t, c.GetNode(id), voters, nil)
+				require.NoError(t, c.StopNode(id))
+			}
+
+			restart := func(id uint64) {
+				t.Helper()
+				require.NoError(t, c.RestartNode(id))
+				require.ElementsMatch(t, voters, c.GetNode(id).RaftNode.ConfState().Voters)
+			}
+			restart(1)
+			if available == 1 {
+				node := c.GetNode(1)
+				commit := node.RaftNode.Storage().HardState().Commit
+				election := time.Duration(cfg.ElectionTick) * cfg.TickInterval
+				require.Never(t, node.Coordinator.IsLeader, 4*election, cfg.TickInterval)
+
+				// Deliver the write to the isolated voter even though there is no leader.
+				_, err := c.SendToNode(ctx, 1, &commandeventspb.CommandEventRequest{
+					EventId: helper.NewEventID(),
+					Type:    commandeventspb.CommandEventType_SET,
+					Key:     "isolated",
+					Value:   convert.ToCommandProto("uncommitted"),
+				})
+				require.ErrorContains(t, err, "no leader")
+				require.Equal(t, commit, node.RaftNode.Storage().HardState().Commit)
+				_, exists := node.StorageService.Get("isolated")
+				require.False(t, exists)
+			}
+			restart(2)
+			_, err := c.WaitForLeader(5 * time.Second)
+			require.NoError(t, err)
+			for i := 1; i <= 12; i++ {
+				requireClientValue(t, ctx, c, fmt.Sprintf("k%d", i), fmt.Sprintf("value-%d", i))
+			}
+			require.NoError(t, c.Set(ctx, "fresh", "committed"))
+			requireClientValue(t, ctx, c, "fresh", "committed")
+			if available == 1 {
+				_, err = c.GetValue(ctx, "isolated")
+				require.Equal(t, codes.NotFound, status.Code(err))
+			}
+		})
+	}
+}
+
+func TestAutomaticSnapshotLearnerPromotion(t *testing.T) {
+	cfg := helper.DefaultConfig
+	cfg.SnapCount = 10
+	cfg.PromotionCheckInterval = time.Hour // Promote explicitly after the restart.
+	c := helper.NewCluster(t, &cfg, "info")
+	c.StartNodes(3, 10, false)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	const learner = uint64(4)
+	raftAddr, clientAddr, err := c.AddNewNode(learner)
+	require.NoError(t, err)
+	require.NoError(t, c.GetLeader().Coordinator.ProposeAddLearnerNode(ctx, learner, raftAddr, clientAddr))
+
+	// On the learner, only the automatic threshold triggers a local snapshot.
+	checkCapture := func(voters, learners []uint64) {
+		t.Helper()
+		node := c.GetNode(learner)
+		storage := node.RaftNode.Storage()
+		before := storage.SnapshotIndex()
+		for i := uint64(0); i < cfg.SnapCount; i++ {
+			require.NoError(t, c.Set(ctx, "k", fmt.Sprintf("value-%d", i)))
+		}
+		require.Eventually(t, func() bool {
+			return storage.SnapshotIndex() >= before+cfg.SnapCount
+		}, 5*time.Second, 20*time.Millisecond)
+		requireSnapshotMembership(t, node, voters, learners)
+	}
+
+	voters := []uint64{1, 2, 3}
+	all := []uint64{1, 2, 3, learner}
+	require.Eventually(t, func() bool {
+		return len(c.GetNode(learner).RaftNode.ConfState().Learners) == 1
+	}, 5*time.Second, 20*time.Millisecond)
+	require.NoError(t, c.Set(ctx, "deleted", "before-snapshot"))
+	checkCapture(voters, []uint64{learner})
+	require.NoError(t, c.Delete(ctx, "deleted"))
+	require.NoError(t, c.WaitForConvergence(5*time.Second))
+	for _, id := range all {
+		require.NoError(t, c.StopNode(id))
+	}
+	for _, id := range all {
+		require.NoError(t, c.RestartNode(id))
+		cs := c.GetNode(id).RaftNode.ConfState()
+		require.ElementsMatch(t, voters, cs.Voters)
+		require.Equal(t, []uint64{learner}, cs.Learners)
+	}
+	_, err = c.WaitForLeader(10 * time.Second)
+	require.NoError(t, err)
+	requireClientValue(t, ctx, c, "k", "value-9")
+	_, err = c.GetValue(ctx, "deleted")
+	require.Equal(t, codes.NotFound, status.Code(err))
+
+	leader := c.GetLeader()
+	beforePromotion := leader.Coordinator.LastApplied()
+	require.NoError(t, leader.Coordinator.PromoteToVoter(ctx, learner, raftAddr, clientAddr))
+	require.Eventually(t, func() bool {
+		return len(c.GetNode(learner).RaftNode.ConfState().Voters) == 4
+	}, 5*time.Second, 20*time.Millisecond)
+	require.NoError(t, c.WaitForConvergence(5*time.Second))
+	require.Greater(t, leader.Coordinator.LastApplied(), beforePromotion)
+	require.Equal(t, leader.Coordinator.LastApplied(), leader.RaftNode.Storage().SnapshotIndex())
+	requireSnapshotMembership(t, leader, all, nil)
+	requireSnapshotData(t, leader, map[string]string{"k": "value-9"})
+	checkCapture(all, nil)
+	require.NoError(t, c.Set(ctx, "after-promotion", "ok"))
+	requireClientValue(t, ctx, c, "after-promotion", "ok")
+}
 
 func TestManualSnapshotTrigger(t *testing.T) {
 	c := helper.NewCluster(t, nil, "info")
@@ -18,10 +236,11 @@ func TestManualSnapshotTrigger(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	history := make(map[string]string)
 	for i := 0; i < 20; i++ {
-		if err := c.Set(ctx, fmt.Sprintf("snap-key-%d", i), fmt.Sprintf("value-%d", i)); err != nil {
-			t.Fatalf("propose failed: %v", err)
-		}
+		key, value := fmt.Sprintf("snap-key-%d", i), fmt.Sprintf("value-%d", i)
+		require.NoError(t, c.Set(ctx, key, value))
+		history[key] = value
 	}
 
 	if err := c.WaitForConvergence(5 * time.Second); err != nil {
@@ -35,12 +254,9 @@ func TestManualSnapshotTrigger(t *testing.T) {
 		t.Fatalf("TriggerSnapshot failed: %v", err)
 	}
 
-	snapIndex := leader.RaftNode.Storage().SnapshotIndex()
-	if snapIndex == 0 {
-		t.Error("snapshot index is 0 after TriggerSnapshot")
-	}
-
-	t.Logf("Snapshot created at index %d (lastApplied was %d)", snapIndex, beforeSnap)
+	require.Equal(t, beforeSnap, leader.RaftNode.Storage().SnapshotIndex())
+	requireSnapshotMembership(t, leader, []uint64{1, 2, 3}, nil)
+	requireSnapshotData(t, leader, history)
 }
 
 func TestSnapshotRestorationOnRestart(t *testing.T) {
