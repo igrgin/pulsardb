@@ -142,14 +142,18 @@ func TestSlowPromotionLeaseRead(t *testing.T) {
 			leader.RaftNode.Storage().SnapshotIndex() == promotion.Metadata.Index
 	}, time.Second, 10*time.Millisecond)
 	require.Equal(t, leader.ID, c.GetNode(5).Coordinator.LeaderID())
-	forwardCtx, cancelForward := context.WithTimeout(ctx, 500*time.Millisecond)
+	// The leader's rejection is a peer RPC error. No ReadState will arrive
+	// at the learner, even after the connection to the majority recovers.
+	// Give the client no deadline. The watchdog cancels only a stuck test.
+	forwardCtx, cancelForward := context.WithCancel(context.Background())
 	defer cancelForward()
+	watchdog := time.AfterFunc(8*time.Second, cancelForward)
+	defer watchdog.Stop()
+	reconnect := time.AfterFunc(500*time.Millisecond, func() { isolatedLeader.Store(0) })
+	defer reconnect.Stop()
 	v, err = get(forwardCtx, 5)
-	if err == nil {
-		require.Equal(t, "after", v, "learner forwarded a read to the stale leader")
-	} else {
-		require.Contains(t, []codes.Code{codes.DeadlineExceeded, codes.Unavailable}, status.Code(err))
-	}
+	require.NoError(t, forwardCtx.Err(), "forwarded GET was still waiting after reconnect")
+	require.Equal(t, codes.DeadlineExceeded, status.Code(err), "forwarded GET returned %q", v)
 	isolatedLeader.Store(0)
 	_, err = c.WaitForLeaderConvergence(5 * time.Second)
 	require.NoError(t, err)
@@ -185,5 +189,14 @@ func TestSlowPromotionLeaseRead(t *testing.T) {
 			requireClientValue(t, ctx, c, "k", "fresh")
 		}
 		require.Equal(t, term, c.GetNode(replacement).RaftNode.Status().Term)
+	}
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- c.StopNode(5) }()
+	select {
+	case err := <-stopped:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("learner shutdown blocked after forwarded GET")
 	}
 }

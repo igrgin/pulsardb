@@ -41,6 +41,7 @@ with node IDs, ports and paths. Keep the originals for comparison.
 | `app.quorum-wait-time` | 30 seconds | Startup window for the quorum check |
 | `command.batch-size`, `command.batch-max-wait` | 35, 20 ms | Count and timer triggers for writes |
 | `raft.lease-based-read` | true | Limits reads to the leader and uses lease timing. Set false on every node to exercise quorum reads |
+| `raft.timeout` | 10 seconds | Peer RPC timeout and the maximum wait for a quorum read index when the client supplies no deadline |
 | `raft.snap-count` | 30,000 | Automatic snapshot threshold in Raft entries. A batch can hold many commands |
 | `raft.wal.no-sync` | true | Suppresses per-write WAL sync. The Ready path still requests explicit sync when required |
 

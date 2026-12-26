@@ -137,9 +137,11 @@ but cannot, on its own, identify which caller wrote it.
   read after recovery. The [promotion test](../test/integration/raft/snapshot_failover_test.go)
   pauses the old leader during capture and commits an overwrite elsewhere.
   It requires a direct GET on the former leader to return `Unavailable`
-  and checks that a learner forwarding a GET to it cannot serve the old
-  value. It then verifies catch-up, a new write in the replacement leader's
-  term and two restarts of the former leader.
+  and sends a GET with no client deadline through a learner. The learner
+  must return a bounded error after its forwarded request is rejected.
+  The test checks a successful read after catch-up, a new write in the
+  replacement leader's term, two restarts of the former leader and shutdown
+  of the learner.
 
 ## Operational readiness
 

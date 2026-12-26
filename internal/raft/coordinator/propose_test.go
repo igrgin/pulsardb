@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"pulsardb/internal/raft/ops"
 
+	"github.com/stretchr/testify/require"
 	etcdraft "go.etcd.io/raft/v3"
 )
 
@@ -134,4 +136,35 @@ func TestCoordinator_doReadIndex_SuccessViaHandleReadStates(t *testing.T) {
 	if got != 42 {
 		t.Fatalf("expected idx=42, got %d", got)
 	}
+}
+
+func TestQuorumReadMissingResponse(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := &mockNode{id: 2}
+		n.status.Lead = 1
+		n.status.RaftState = etcdraft.StateFollower
+		c := New(n, &mockTransport{}, nil, nil, Config{QuorumReadTimeout: time.Second})
+		defer c.stopCancel()
+		for _, timeout := range []time.Duration{0, 100 * time.Millisecond, 2 * time.Second} {
+			ctx := t.Context()
+			want := time.Second
+			if timeout > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, timeout)
+				defer cancel()
+				want = timeout
+			}
+			start := time.Now()
+			_, err := c.ReadIndex(ctx)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			require.Equal(t, want, time.Since(start))
+			require.Empty(t, c.readWaiters)
+		}
+		n.ReadIndexFn = func(context.Context, []byte) error {
+			c.cancelAllReadWaiters()
+			return nil
+		}
+		_, err := c.ReadIndex(t.Context())
+		require.ErrorIs(t, err, ErrShuttingDown)
+	})
 }

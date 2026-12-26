@@ -145,8 +145,12 @@ followers can start an election after about a second without a heartbeat.
 
 Before manual or membership capture, a multi-voter leader suspends lease
 reads for the current term. A direct GET returns gRPC `Unavailable`.
-The leader also rejects a follower's forwarded `MsgReadIndex`. The
-follower's client may see a deadline error.
+The leader also rejects a follower's forwarded `MsgReadIndex`. That peer
+RPC error leaves the follower without a read index. Quorum reads use the
+client's deadline when supplied. Otherwise the coordinator limits the wait
+to `raft.timeout` (10 seconds by default) and returns `DeadlineExceeded`
+if no result arrives. Closing a pending read during shutdown returns an
+error instead of releasing the read with index zero.
 
 After capture, the [coordinator](../internal/raft/coordinator/snapshot_lease.go)
 tags ordinary heartbeats with a fresh identifier. Raft echoes it back.

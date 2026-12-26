@@ -32,6 +32,19 @@ func (c *Coordinator) doReadIndex(ctx context.Context) (uint64, error) {
 		}
 	}
 
+	// A rejected forwarded request produces no ReadState. Keep the client's
+	// own deadline when present. Otherwise bound the wait by the peer RPC
+	// timeout so a lost reply cannot hold graceful shutdown open forever.
+	if _, bounded := ctx.Deadline(); !bounded && !c.leaseBasedRead {
+		timeout := c.quorumReadTimeout
+		if timeout <= 0 {
+			timeout = 10 * time.Second
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+
 	reqID := c.idGen.Next()
 	reqCtx := ops.EncodeReadIndexContext(reqID)
 	reqCtxKey := string(reqCtx)
@@ -50,7 +63,10 @@ func (c *Coordinator) doReadIndex(ctx context.Context) (uint64, error) {
 	}
 
 	select {
-	case idx := <-ch:
+	case idx, ok := <-ch:
+		if !ok {
+			return 0, ErrShuttingDown
+		}
 		slog.Debug("read index received", "node_id", c.node.ID(), "index", idx)
 		metrics.ReadIndexTotal.WithLabelValues("success").Inc()
 		metrics.ReadIndexDuration.Observe(time.Since(start).Seconds())
