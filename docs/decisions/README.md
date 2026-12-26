@@ -1,54 +1,26 @@
-# Architecture decision records
+# Architecture decisions
 
-Use a record when a choice changes the client contract, a failure mode,
-a persisted format or a boundary that several components must maintain.
-Keep routine implementation details in the change that introduces them.
+Write down a choice when its reasoning will be useful later. Examples
+include how retries identify an operation, when to sync the WAL or how to
+split the keyspace across Raft groups. Keep exploratory ideas in the
+experiment notes until there is a decision to record.
 
-## When to write one
-
-Use the issue or investigation to compare options. When a concrete proposal
-is ready, add a file here named `NNNN-short-title.md`, using the next free
-four-digit number. Cite the motivating issue, experiment and review.
-A proposal becomes **Accepted** only when maintainers approve the choice.
-Record the date and link to that approval. A merged research note alone
-does not establish an accepted decision.
-
-Keep accepted records as history. When a later choice replaces one, mark
-the original **Superseded** and link both records. Update the relevant
-[architecture](../architecture.md) and [guarantees](../guarantees.md)
-sections as the implementation changes. Distinguish approval from rollout.
-
-## Template
+Use a short file such as `0001-wal-sync-policy.md`. Link the relevant
+issue, [measurements](../benchmarking.md) or [correctness property](../correctness.md)
+where they help explain the choice.
 
 ```markdown
-# NNNN Short decision title
+# Decision title
 
-Status — Proposed
-Date — YYYY-MM-DD
-Related issue and review — links
+## What problem are we solving?
+Describe the behavior or bottleneck that prompted the work.
 
-## Context
-Which client or operator outcome is at stake? What fails today?
+## What alternatives did we investigate?
+Summarize what we tried and what the evidence showed.
 
-## Options and evidence
-Compare viable options under the same workload and failure assumptions.
-Link the reproducer, results and any unresolved uncertainty.
+## What did we choose and why?
+Explain the trade-off we accepted and the conditions it depends on.
 
-## Decision
-State the chosen behavior, scope, rationale and any rejected trade-offs.
-
-## Consequences
-Cover operational costs, wire and disk compatibility, upgrade order,
-rollback limits and mixed-version behavior where relevant.
-
-## Verification
-Name the happy path, a fault or restart case and the client-visible
-acceptance criteria. Explain what evidence would reopen the decision.
+## What would make us reconsider?
+Name a workload, failure case or measurement that would change the decision.
 ```
-
-## Open questions
-
-No decision is recorded here yet. Examples that warrant a record include
-WAL replacement or recovery format, retry identity and retention, the
-default read mode, storage engine selection, API versioning and ownership
-of key ranges across multiple Raft groups.

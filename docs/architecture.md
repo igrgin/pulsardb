@@ -4,8 +4,8 @@ PulsarDB runs one Raft group for the entire keyspace. Each process owns a
 replica, an in-memory key-value store, two gRPC listeners and optional
 HTTP metrics. The leader accepts mutations. Every replica applies committed
 entries. The distinction between **committed**, **applied** and **recoverable**
-matters throughout these flows. See [guarantees](guarantees.md) for what
-has failed in practice.
+matters throughout these flows. See [correctness](correctness.md) for the
+expected behavior and how to verify it.
 
 ## Ownership and startup
 
@@ -126,7 +126,7 @@ such as `read-1`. Two followers can send the same context to the leader.
 A read state carries the index the replica must reach. The coordinator
 can complete the waiter immediately or when application catches up.
 The processor then reads the local store. A valid barrier cannot detect
-an incorrectly restored store. See [read failures](guarantees.md#read-freshness-and-progress).
+an incorrectly restored store. See [read checks](correctness.md#read-freshness-and-progress).
 
 ## Snapshots and restart
 
@@ -170,7 +170,7 @@ restores the original bytes and scans WAL records after the stored snapshot
 through commit. It uses `replayEntry` and `applyToStorage`, bypassing live
 callbacks. Scanning physical entries does not reconstruct the logical log
 when a later term replaces a suffix. Restore errors can be logged during
-startup and replay errors can be skipped. See [recovery checks](guarantees.md#recovery-and-membership).
+startup and replay errors can be skipped. See [recovery checks](correctness.md#recovery-and-membership).
 
 ## Failover and membership
 
