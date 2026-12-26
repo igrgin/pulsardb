@@ -11,7 +11,7 @@ shared entry point for local checks and GitHub Actions.
 | `make test` | Unit packages under `cmd`, `convert` and `internal` |
 | `make check` | Check formatting, build, vet all packages and run unit packages with the race detector |
 | `make test-integration` | Run command, Raft and transport integration packages serially, with a 15-minute timeout per package |
-| `make verify` | Run `check` and `test-integration`. This is the [CI workflow](../.github/workflows/ci.yml) for PRs and pushes to main |
+| `make verify` | Run `check` and the full serial integration suite locally |
 | `make test-race` | Run all packages serially with the race detector |
 | `make test-restart` | Repeat three full-cluster and rapid restart tests three times each |
 
@@ -20,6 +20,35 @@ targets as independent jobs on manual dispatch. The integration race suite
 has exposed races during peer shutdown. These failures remain visible in
 the manual run. A green standard check only covers race detection in unit
 packages. The restart tests have the assertion limits described below.
+
+## What CI runs
+
+[CI](../.github/workflows/ci.yml) checks the entire PR diff from its merge
+base or the complete range of a push to main. It checks local file links in
+Markdown and tests the [selection rules](../.github/scripts/ci.py) first.
+
+| Changed paths | Go checks |
+|---|---|
+| Only README, AGENTS, CONTRIBUTING, Markdown under `docs/`, documentation images, the PR template or editor metadata | None |
+| Only `*_test.go` files directly in the command, Raft or transport integration packages | Formatting and the affected packages |
+| Everything else, including shared helpers, configuration, workflows, mixed changes and unavailable diffs | `make check` and all integration packages |
+
+Each selected package runs on a separate Linux runner. This lets packages
+run in parallel without competing for the same ports. A new commit cancels
+the previous run on that PR. Pushes to main run independently. The final
+`verify` check requires successful change detection and all selected jobs.
+It accepts a skipped Go matrix only when the selection is explicitly empty.
+
+To reproduce an individual job, use `make setup` followed by, for example,
+`make check-fmt test-integration INTEGRATION_PACKAGES=./test/integration/raft`.
+To check the workflow helpers locally, run the following from the root with
+Python 3. They use the standard library. The link check covers inline links
+and images to local files. It skips external URLs and heading fragments.
+
+```sh
+python3 .github/scripts/check_links.py
+python3 -B -m unittest discover -s .github/scripts
+```
 
 ## Focus a run
 

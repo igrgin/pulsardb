@@ -1,4 +1,5 @@
 UNIT_PACKAGES := ./cmd/... ./convert/... ./internal/...
+INTEGRATION_PACKAGES := ./test/integration/...
 # Include new, untracked source files. Protobuf output is checked in.
 GO_SOURCES := find . -type d \( -name .git -o -name vendor \) -prune -o \
 	-type f -name '*.go' ! -name '*.pb.go'
@@ -29,9 +30,9 @@ check: check-fmt build
 	go vet ./...
 	go test -race -count=1 $(UNIT_PACKAGES)
 
-# The integration packages start real listeners. Run one package at a time.
+# Run one package at a time on a shared host. CI selects one per runner.
 test-integration:
-	go test -p 1 -count=1 -timeout 15m ./test/integration/...
+	go test -p 1 -count=1 -timeout 15m $(INTEGRATION_PACKAGES)
 
 test-race:
 	go test -race -p 1 -count=1 -timeout 30m ./...

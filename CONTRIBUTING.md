@@ -16,9 +16,9 @@ workload, baseline and correctness conditions before collecting numbers.
 - Run `make setup`, then `make check`. Format handwritten Go with `make fmt`.
   Include a focused regression for a bug and demonstrate the failure on
   the original revision. Prefer extending a relevant test.
-- Use `make verify` for the full CI path. For concurrency or lifecycle work
-  also run the affected tests with `-race`. The [testing guide](docs/testing.md)
-  explains the extended checks and known gaps.
+- Use `make verify` for the full local Go suite. For concurrency or lifecycle
+  work also run the affected tests with `-race`. The [testing guide](docs/testing.md#what-ci-runs)
+  explains how CI selects jobs and how to reproduce them.
 - Check what a client observes. For example, after a restart, read back a
   value that was overwritten and confirm a deleted key stays absent.
   Record results for timeouts separately from definite rejections.
