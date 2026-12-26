@@ -45,6 +45,7 @@ type Coordinator struct {
 	sendQueueSize      int
 
 	tickInterval           time.Duration
+	electionTimeout        time.Duration
 	promotionCheckInterval time.Duration
 	drainTimeout           time.Duration
 	leaseBasedRead         bool
@@ -69,6 +70,7 @@ type StepRequest struct {
 
 type Config struct {
 	TickInterval           time.Duration
+	ElectionTimeout        time.Duration
 	SnapCount              uint64
 	PromotionThreshold     uint64
 	PromotionCheckInterval time.Duration
@@ -86,6 +88,7 @@ func NewConfigFromProperties(
 ) Config {
 	return Config{
 		TickInterval:           cfg.TickInterval,
+		ElectionTimeout:        time.Duration(cfg.Etcd.ElectionTicks()) * cfg.TickInterval,
 		SnapCount:              cfg.SnapCount,
 		PromotionThreshold:     cfg.PromotionThreshold,
 		PromotionCheckInterval: cfg.PromotionCheckInterval,
@@ -125,6 +128,7 @@ func New(
 		sendQueueSize:      cfg.SendQueueSize,
 
 		tickInterval:           cfg.TickInterval,
+		electionTimeout:        cfg.ElectionTimeout,
 		promotionCheckInterval: cfg.PromotionCheckInterval,
 		drainTimeout:           cfg.DrainTimeout,
 		leaseBasedRead:         cfg.LeaseBasedRead,

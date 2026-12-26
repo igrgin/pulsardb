@@ -7,6 +7,7 @@ import (
 	commandeventspb "pulsardb/internal/transport/gen/command"
 	"pulsardb/test/integration/helper"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +16,20 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+// Keep the quorum-mode learner connected to the old leader while the
+// remaining voters elect a replacement. Drop other messages to the pair.
+type promotionNode struct {
+	snapshotNode
+	isolatedLeader *atomic.Uint64
+}
+
+func (n promotionNode) Step(ctx context.Context, m raftpb.Message) error {
+	if id := n.isolatedLeader.Load(); id != 0 && (n.ID() == id || n.ID() == 5) && m.From != id && m.From != 5 {
+		return nil
+	}
+	return n.RaftNode.Step(ctx, m)
+}
 
 type pausedPromotion struct {
 	ports.WALStorage
@@ -34,15 +49,17 @@ func (w pausedPromotion) SaveSnapshot(snap raftpb.Snapshot) error {
 func TestSlowPromotionLeaseRead(t *testing.T) {
 	paused, resume := make(chan uint64, 1), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(resume) })
+	var isolatedLeader atomic.Uint64
 	cfg := helper.DefaultConfig
 	cfg.PromotionCheckInterval = time.Hour
 	cfg.WrapRaftNode = func(n ports.RaftNode) ports.RaftNode {
-		return snapshotNode{n, pausedPromotion{n.Storage(), paused, resume, n.ID()}}
+		return promotionNode{snapshotNode{n, pausedPromotion{n.Storage(), paused, resume, n.ID()}}, &isolatedLeader}
 	}
 	c := helper.NewCluster(t, &cfg, "info")
 	defer unblock()
+	defer isolatedLeader.Store(0)
 	c.StartNodes(3, 10, true)
-	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	require.NoError(t, c.Set(ctx, "k", "before"))
 	raftAddr, clientAddr, err := c.AddNewNode(4)
@@ -52,6 +69,12 @@ func TestSlowPromotionLeaseRead(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return len(c.GetNode(4).RaftNode.ConfState().Learners) == 1
 	}, 5*time.Second, 20*time.Millisecond)
+	learnerRaft, learnerClient, err := c.AddNewNode(5)
+	require.NoError(t, err)
+	require.NoError(t, leader.Coordinator.ProposeAddLearnerNode(ctx, 5, learnerRaft, learnerClient))
+	require.Eventually(t, func() bool {
+		return len(c.GetNode(5).RaftNode.ConfState().Learners) == 2
+	}, 5*time.Second, 20*time.Millisecond)
 	require.NoError(t, c.WaitForConvergence(5*time.Second))
 	// The add-learner snapshot must restore reads even with no new client writes.
 	require.Eventually(t, func() bool {
@@ -60,10 +83,24 @@ func TestSlowPromotionLeaseRead(t *testing.T) {
 		})
 		return err == nil && resp.Success && resp.Value.GetStringValue() == "before"
 	}, 5*time.Second, 20*time.Millisecond)
+	get := func(ctx context.Context, id uint64) (string, error) {
+		reply, err := c.SendToNode(ctx, id, &commandeventspb.CommandEventRequest{
+			EventId: helper.NewEventID(), Type: commandeventspb.CommandEventType_GET, Key: "k",
+		})
+		if err != nil {
+			return "", err
+		}
+		require.True(t, reply.Success)
+		return reply.Value.GetStringValue(), nil
+	}
+	v, err := get(ctx, 5)
+	require.NoError(t, err)
+	require.Equal(t, "before", v)
 	require.NoError(t, leader.Coordinator.PromoteToVoter(ctx, 4, raftAddr, clientAddr))
 	select {
 	case id := <-paused:
 		require.Equal(t, leader.ID, id)
+		isolatedLeader.Store(id)
 	case <-time.After(5 * time.Second):
 		t.Fatal("leader did not start its promotion snapshot")
 	}
@@ -87,15 +124,33 @@ func TestSlowPromotionLeaseRead(t *testing.T) {
 	require.True(t, resp.Success)
 	require.True(t, leader.Coordinator.IsLeader())
 
-	read := &commandeventspb.CommandEventRequest{EventId: helper.NewEventID(), Type: commandeventspb.CommandEventType_GET, Key: "k"}
 	// The leader must reject the read while capture is still paused. A client
 	// timeout alone would not prove it refused to use its old lease.
 	readCtx, stop := context.WithTimeout(ctx, 3*time.Second)
 	defer stop()
-	_, err = c.SendToNode(readCtx, leader.ID, read)
+	_, err = get(readCtx, leader.ID)
 	require.Equal(t, codes.Unavailable, status.Code(err))
 
+	promotion, err := leader.RaftNode.Storage().RaftStorage().Snapshot()
+	require.NoError(t, err)
+	require.Len(t, promotion.Metadata.ConfState.Voters, 4)
 	unblock()
+	// The learner forwards MsgReadIndex to the old leader. The two of them
+	// cannot establish a voting majority even after the snapshot finishes.
+	require.Eventually(t, func() bool {
+		return leader.Coordinator.LastApplied() == promotion.Metadata.Index &&
+			leader.RaftNode.Storage().SnapshotIndex() == promotion.Metadata.Index
+	}, time.Second, 10*time.Millisecond)
+	require.Equal(t, leader.ID, c.GetNode(5).Coordinator.LeaderID())
+	forwardCtx, cancelForward := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancelForward()
+	v, err = get(forwardCtx, 5)
+	if err == nil {
+		require.Equal(t, "after", v, "learner forwarded a read to the stale leader")
+	} else {
+		require.Contains(t, []codes.Code{codes.DeadlineExceeded, codes.Unavailable}, status.Code(err))
+	}
+	isolatedLeader.Store(0)
 	_, err = c.WaitForLeaderConvergence(5 * time.Second)
 	require.NoError(t, err)
 	require.NoError(t, c.WaitForConvergence(5*time.Second))
@@ -103,4 +158,32 @@ func TestSlowPromotionLeaseRead(t *testing.T) {
 	got, ok := leader.StorageService.Get("k")
 	require.True(t, ok)
 	require.Equal(t, "after", got)
+
+	v, err = get(ctx, 5)
+	require.NoError(t, err)
+	require.Equal(t, "after", v)
+
+	// A replaced old-term entry must not reappear after reopening. Keep
+	// the new leader in the same term and verify a later write reaches disk.
+	term := c.GetNode(replacement).RaftNode.Status().Term
+	for _, want := range []string{"after", "fresh"} {
+		before := leader.RaftNode.Storage().HardState().Commit
+		require.NoError(t, c.RestartNode(leader.ID))
+		leader = c.GetNode(leader.ID)
+		last, err := leader.RaftNode.Storage().RaftStorage().LastIndex()
+		require.NoError(t, err)
+		require.Equal(t, before, last, "reopened log end")
+		firstTerm, err := leader.RaftNode.Storage().RaftStorage().Term(promotion.Metadata.Index + 1)
+		require.NoError(t, err)
+		require.Equal(t, term, firstTerm, "term of the replacement leader's election entry")
+		got, ok := leader.StorageService.Get("k")
+		require.True(t, ok)
+		require.Equal(t, want, got)
+		if want == "after" {
+			require.NoError(t, c.Set(ctx, "k", "fresh"))
+			require.NoError(t, c.WaitForApplied(c.GetNode(replacement).RaftNode.Status().Commit, 5*time.Second))
+			requireClientValue(t, ctx, c, "k", "fresh")
+		}
+		require.Equal(t, term, c.GetNode(replacement).RaftNode.Status().Term)
+	}
 }

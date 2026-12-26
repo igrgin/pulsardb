@@ -1,54 +1,24 @@
 package coordinator
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"pulsardb/internal/metrics"
-	"sync/atomic"
 	"time"
 
 	etcdraft "go.etcd.io/raft/v3"
 )
 
-// A forced snapshot pauses Raft ticks and inbound messages. While paused,
-// an old leader can still answer a lease ReadIndex using its previous commit.
-// Only the Raft loop sends replication messages. An index beyond the entire
-// persisted suffix cannot reach quorum until that loop resumes.
-type snapshotBarrier struct {
-	term, lastIndex uint64
-	retry           atomic.Bool
-}
-
 func (c *Coordinator) forceSnapshot(index uint64) error {
-	if !c.leaseBasedRead || index == 0 || len(c.node.ConfState().Voters) <= 1 {
-		return c.triggerSnapshot(index)
+	// Even a failed capture can pause the loop longer than a leader lease.
+	if c.leaseBasedRead && index != 0 {
+		st := c.node.Status()
+		if st.RaftState == etcdraft.StateLeader {
+			c.leaseBarrier.Store(&snapshotBarrier{term: st.Term})
+		}
 	}
-	st := c.node.Status()
-	if st.RaftState != etcdraft.StateLeader {
-		return c.triggerSnapshot(index)
-	}
-	last, err := c.node.Storage().LastIndex()
-	if err != nil {
-		return fmt.Errorf("get log end before snapshot: %w", err)
-	}
-	b := &snapshotBarrier{term: st.Term, lastIndex: last}
-	c.leaseBarrier.Store(b)
-	err = c.triggerSnapshot(index)
-	// Even a failed capture can outlast the lease. A no-op restores reads
-	// on an idle cluster without waiting for a client write.
-	c.proposeBarrier(c.stopCtx, b)
-	return err
-}
-
-func (c *Coordinator) proposeBarrier(ctx context.Context, b *snapshotBarrier) {
-	ctx, cancel := context.WithTimeout(ctx, c.tickInterval)
-	defer cancel()
-	if err := c.node.Propose(ctx, nil); err != nil {
-		b.retry.Store(true)
-		slog.Warn("snapshot barrier proposal failed", "error", err)
-	}
+	return c.triggerSnapshot(index)
 }
 
 func (c *Coordinator) maybeTriggerSnapshot(appliedIndex uint64) error {

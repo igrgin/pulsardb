@@ -27,7 +27,6 @@ type mockWAL struct {
 	CompactCalled bool
 	CompactErr    error
 
-	Last      uint64
 	SnapIndex uint64
 	SnapData  []byte
 
@@ -67,9 +66,8 @@ func (w *mockWAL) Compact(index uint64) error {
 	return w.CompactErr
 }
 
-func (w *mockWAL) LastIndex() (uint64, error) { return w.Last, nil }
-func (w *mockWAL) SnapshotIndex() uint64      { return w.SnapIndex }
-func (w *mockWAL) SnapshotData() []byte       { return w.SnapData }
+func (w *mockWAL) SnapshotIndex() uint64 { return w.SnapIndex }
+func (w *mockWAL) SnapshotData() []byte  { return w.SnapData }
 func (w *mockWAL) EntriesAfter(uint64) ([]raftpb.Entry, error) {
 	return nil, nil
 }

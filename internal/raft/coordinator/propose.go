@@ -26,10 +26,7 @@ func (c *Coordinator) doReadIndex(ctx context.Context) (uint64, error) {
 			metrics.LeaseReadTotal.WithLabelValues("not_leader").Inc()
 			return 0, ErrNotLeader
 		}
-		if b := c.leaseBarrier.Load(); b != nil && b.term == st.Term && st.Commit <= b.lastIndex {
-			if b.retry.CompareAndSwap(true, false) {
-				c.proposeBarrier(ctx, b)
-			}
+		if c.snapshotBlocksRead(st) {
 			metrics.LeaseReadTotal.WithLabelValues("error").Inc()
 			return 0, ErrLeaseUnavailable
 		}

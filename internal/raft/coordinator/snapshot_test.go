@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	etcdraft "go.etcd.io/raft/v3"
+	"go.etcd.io/raft/v3/quorum"
 	"go.etcd.io/raft/v3/raftpb"
 )
 
@@ -197,36 +198,78 @@ func TestManualSnapshotConcurrentRemoval(t *testing.T) {
 }
 
 func TestForcedSnapshotLeaseBarrier(t *testing.T) {
-	// Entries 6 and 7 may already be in flight when index 5 is captured.
-	n := &mockNode{id: 1, wal: &mockWAL{Last: 7}, confState: raftpb.ConfState{Voters: []uint64{1, 2, 3}}}
-	n.status.RaftState, n.status.Lead, n.status.Term, n.status.Commit = etcdraft.StateLeader, 1, 2, 5
-	failed := errors.New("snapshot failed")
-	c := New(n, &mockTransport{}, &mockStoreForSnapshot{snapErr: failed}, nil, Config{LeaseBasedRead: true, TickInterval: time.Second})
-	defer c.stopCancel()
-	attempts := 0
-	n.ProposeFn = func(ctx context.Context, data []byte) error {
-		require.Empty(t, data)
-		attempts++
-		if attempts == 1 {
-			return etcdraft.ErrProposalDropped
+	synctest.Test(t, func(t *testing.T) {
+		n := &mockNode{id: 1, wal: &mockWAL{}}
+		n.status.RaftState, n.status.Lead, n.status.Term, n.status.Commit = etcdraft.StateLeader, 1, 2, 5
+		n.status.Config.Voters[0] = quorum.MajorityConfig{1: {}, 2: {}, 3: {}, 4: {}}
+		failed := errors.New("snapshot failed")
+		tr := &mockTransport{}
+		c := New(n, tr, &mockStoreForSnapshot{snapErr: failed}, nil, Config{LeaseBasedRead: true, ElectionTimeout: time.Second})
+		defer c.stopCancel()
+		c.SetLastApplied(5)
+		n.ProposeFn = func(context.Context, []byte) error {
+			t.Fatal("snapshot must not append a log entry")
+			return nil
 		}
-		return nil
-	}
-	n.ReadIndexFn = func(ctx context.Context, data []byte) error {
-		c.handleReadStates([]etcdraft.ReadState{{RequestCtx: data, Index: n.status.Commit}})
-		return nil
-	}
-	require.ErrorIs(t, c.forceSnapshot(5), failed)
-	for _, i := range []uint64{5, 6, 7} {
-		n.status.Commit = i
-		c.SetLastApplied(i)
-		_, err := c.ReadIndex(t.Context())
-		require.ErrorIs(t, err, ErrLeaseUnavailable)
-	}
-	require.Equal(t, 2, attempts)
-	n.status.Commit = 8
-	c.SetLastApplied(8)
-	idx, err := c.ReadIndex(t.Context())
-	require.NoError(t, err)
-	require.Equal(t, uint64(8), idx)
+		n.ReadIndexFn = func(ctx context.Context, data []byte) error {
+			c.handleReadStates([]etcdraft.ReadState{{RequestCtx: data, Index: n.status.Commit}})
+			return nil
+		}
+		forwarded := raftpb.Message{Type: raftpb.MsgReadIndex, From: 5, To: 1}
+		blocked := func() {
+			t.Helper()
+			_, err := c.ReadIndex(t.Context())
+			require.ErrorIs(t, err, ErrLeaseUnavailable)
+			require.ErrorIs(t, c.step(t.Context(), forwarded), ErrLeaseUnavailable)
+		}
+		round := func() []byte {
+			t.Helper()
+			msgs := []raftpb.Message{
+				{Type: raftpb.MsgHeartbeat, Term: 2, To: 2},
+				{Type: raftpb.MsgHeartbeat, Term: 2, To: 3},
+				{Type: raftpb.MsgHeartbeat, Term: 2, To: 4, Context: []byte("existing")},
+			}
+			tr.sent = nil
+			c.sendMessages(msgs)
+			token := tr.sent[0].Context
+			require.NotEmpty(t, token)
+			require.Equal(t, token, tr.sent[1].Context)
+			require.Equal(t, []byte("existing"), tr.sent[2].Context)
+			require.Empty(t, msgs[0].Context)
+			return token
+		}
+		ack := func(from, term uint64, token []byte) {
+			t.Helper()
+			require.NoError(t, c.step(t.Context(), raftpb.Message{
+				Type: raftpb.MsgHeartbeatResp, From: from, To: 1, Term: term, Context: token,
+			}))
+		}
+
+		// Failure does not make the pre-capture lease safe again.
+		require.ErrorIs(t, c.forceSnapshot(5), failed)
+		blocked()
+		old := round()
+		ack(2, 2, old)
+		time.Sleep(time.Second) // virtual election timeout
+		ack(3, 2, old)
+		blocked()
+		next := round()
+		require.NotEqual(t, old, next)
+		ack(3, 2, next)
+		blocked()
+		require.ErrorIs(t, c.forceSnapshot(5), failed)
+		fresh := round()
+		require.NotEqual(t, next, fresh)
+		ack(2, 2, fresh)
+		ack(2, 2, fresh) // Duplicate and learner replies cannot supply a third vote.
+		ack(5, 2, fresh)
+		ack(3, 2, next)
+		ack(3, 1, fresh)
+		blocked()
+		ack(3, 2, fresh)
+		idx, err := c.ReadIndex(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, uint64(5), idx)
+		require.NoError(t, c.step(t.Context(), forwarded))
+	})
 }

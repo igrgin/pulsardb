@@ -30,7 +30,7 @@ func (c *Coordinator) runMainLoop() {
 			result <- c.forceSnapshot(c.LastApplied())
 
 		case req := <-c.stepInbox:
-			err := c.node.Step(req.Ctx, req.Msg)
+			err := c.step(req.Ctx, req.Msg)
 			select {
 			case req.Resp <- err:
 			default:
@@ -108,7 +108,7 @@ func (c *Coordinator) sendMessages(msgs []raftpb.Message) {
 		metrics.RaftMessagesTotal.WithLabelValues("sent", msg.Type.String()).Inc()
 	}
 
-	c.transport.SendMessages(msgs)
+	c.transport.SendMessages(c.tagSnapshotHeartbeats(msgs))
 }
 
 func (c *Coordinator) runMetricsCollector() {

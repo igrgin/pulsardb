@@ -135,9 +135,11 @@ but cannot, on its own, identify which caller wrote it.
   Test the modes separately. For a design that tolerates long pauses, require
   a fresh result or an explicit error on resume and a successful current
   read after recovery. The [promotion test](../test/integration/raft/snapshot_failover_test.go)
-  pauses the old leader while it saves a snapshot, commits a new value
-  elsewhere and requires a direct GET on the old leader to return
-  `Unavailable`. It checks the current value again after catch-up.
+  pauses the old leader during capture and commits an overwrite elsewhere.
+  It requires a direct GET on the former leader to return `Unavailable`
+  and checks that a learner forwarding a GET to it cannot serve the old
+  value. It then verifies catch-up, a new write in the replacement leader's
+  term and two restarts of the former leader.
 
 ## Operational readiness
 

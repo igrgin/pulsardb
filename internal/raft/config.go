@@ -23,10 +23,7 @@ func newNodeConfig(rc *configuration.RaftConfigurationProperties, localAddr stri
 	slog.Debug("created raft storageService", "dir", rc.StorageDir)
 
 	etcdCfg := rc.Etcd
-	electionTick := 10
-	if etcdCfg.ElectionTick != 0 {
-		electionTick = etcdCfg.ElectionTick
-	}
+	electionTick := etcdCfg.ElectionTicks()
 	heartbeatTick := 1
 	if etcdCfg.HeartbeatTick != 0 {
 		heartbeatTick = etcdCfg.HeartbeatTick

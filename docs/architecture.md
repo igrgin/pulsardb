@@ -143,17 +143,21 @@ keyspace. Snapshot work delays ticks, incoming messages, heartbeats and
 subsequent writes. With the default 100 ms tick and 10 election ticks,
 followers can start an election after about a second without a heartbeat.
 
-Before manual or membership capture, a multi-voter leader using lease reads
-records the current term and the last log index in storage. It returns gRPC
-`Unavailable` for lease reads in that term until the commit index passes
-the recorded log end. Even an uncommitted entry already in storage might
-have gone out to peers before the pause. Replication beyond that index
-requires the loop to resume. The leader proposes an empty entry after the
-attempt so reads can recover without a client write. A subsequent election
-establishes leadership in a new term through Raft's usual rules.
+Before manual or membership capture, a multi-voter leader suspends lease
+reads for the current term. A direct GET returns gRPC `Unavailable`.
+The leader also rejects a follower's forwarded `MsgReadIndex`. The
+follower's client may see a deadline error.
 
-This safeguard covers those two capture paths. Periodic capture and other
-process pauses still carry the [timing risk of lease reads](correctness.md#read-freshness-and-progress).
+After capture, the [coordinator](../internal/raft/coordinator/snapshot_lease.go)
+tags ordinary heartbeats with a fresh identifier. Raft echoes it back.
+Reads resume when the voting configuration confirms a quorum in the same
+term within one election timeout. The leader counts its own vote.
+Expired rounds and new captures get a new identifier. This works on an
+idle cluster and adds no WAL entry. An election in a new term follows
+Raft's normal leadership rules.
+
+Periodic capture and other process pauses still carry the
+[timing risk of lease reads](correctness.md#read-freshness-and-progress).
 
 The store serializes the whole keyspace. Storage writes and syncs a separate
 file under `snapshot/`, then records metadata in `wal/` and syncs the WAL.

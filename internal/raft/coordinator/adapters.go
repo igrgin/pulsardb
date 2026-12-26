@@ -176,10 +176,6 @@ func (s *WALStorageAdapter) Compact(index uint64) error {
 	return s.storage.Compact(index)
 }
 
-func (s *WALStorageAdapter) LastIndex() (uint64, error) {
-	return s.storage.RaftStorage().LastIndex()
-}
-
 func (s *WALStorageAdapter) SnapshotIndex() uint64 {
 	return s.storage.SnapshotIndex()
 }
