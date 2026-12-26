@@ -20,6 +20,7 @@ type WALStorage interface {
 	CreateSnapshot(index uint64, cs raftpb.ConfState, data []byte) (raftpb.Snapshot, error)
 	SaveSnapshot(snap raftpb.Snapshot) error
 	Compact(index uint64) error
+	LastIndex() (uint64, error)
 	SnapshotIndex() uint64
 	SnapshotData() []byte
 	EntriesAfter(index uint64) ([]raftpb.Entry, error)

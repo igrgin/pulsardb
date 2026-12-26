@@ -14,16 +14,24 @@ import (
 func (c *Coordinator) doReadIndex(ctx context.Context) (uint64, error) {
 	start := time.Now()
 
-	if c.node.Status().Lead == 0 {
+	st := c.node.Status()
+	if st.Lead == 0 {
 		slog.Debug("read index failed: no leader", "node_id", c.node.ID())
 		metrics.ReadIndexTotal.WithLabelValues("no_leader").Inc()
 		return 0, ErrNoLeader
 	}
 
 	if c.leaseBasedRead {
-		if c.node.Status().RaftState != etcdraft.StateLeader {
+		if st.RaftState != etcdraft.StateLeader {
 			metrics.LeaseReadTotal.WithLabelValues("not_leader").Inc()
 			return 0, ErrNotLeader
+		}
+		if b := c.leaseBarrier.Load(); b != nil && b.term == st.Term && st.Commit <= b.lastIndex {
+			if b.retry.CompareAndSwap(true, false) {
+				c.proposeBarrier(ctx, b)
+			}
+			metrics.LeaseReadTotal.WithLabelValues("error").Inc()
+			return 0, ErrLeaseUnavailable
 		}
 	}
 

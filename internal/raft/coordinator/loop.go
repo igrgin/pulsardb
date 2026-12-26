@@ -13,6 +13,7 @@ import (
 )
 
 func (c *Coordinator) runMainLoop() {
+	defer c.stopCancel() // Release manual callers if Ready fails or closes.
 	ticker := time.NewTicker(c.tickInterval)
 	defer ticker.Stop()
 
@@ -24,6 +25,9 @@ func (c *Coordinator) runMainLoop() {
 
 		case <-ticker.C:
 			c.node.Tick()
+
+		case result := <-c.snapshotRequests:
+			result <- c.forceSnapshot(c.LastApplied())
 
 		case req := <-c.stepInbox:
 			err := c.node.Step(req.Ctx, req.Msg)

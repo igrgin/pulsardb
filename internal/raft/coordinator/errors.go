@@ -7,6 +7,8 @@ var (
 
 	ErrShuttingDown = errors.New("shutting down")
 
+	ErrLeaseUnavailable = errors.New("waiting for quorum after snapshot")
+
 	ErrNoLeader = errors.New("no leader")
 
 	ErrAlreadyVoter = errors.New("already voter")

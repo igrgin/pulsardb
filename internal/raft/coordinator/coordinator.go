@@ -37,7 +37,9 @@ type Coordinator struct {
 	lastApplied uint64
 	appliedMu   sync.RWMutex
 
-	snapCount uint64
+	snapCount        uint64
+	snapshotRequests chan chan error
+	leaseBarrier     atomic.Pointer[snapshotBarrier]
 
 	promotionThreshold uint64
 	sendQueueSize      int
@@ -116,7 +118,8 @@ func New(
 		idGen:       ops.NewRequestIDGenerator(),
 		readWaiters: make(map[string]*readWaiter),
 
-		snapCount: cfg.SnapCount,
+		snapCount:        cfg.SnapCount,
+		snapshotRequests: make(chan chan error),
 
 		promotionThreshold: cfg.PromotionThreshold,
 		sendQueueSize:      cfg.SendQueueSize,
@@ -623,7 +626,21 @@ func (c *Coordinator) SetLastApplied(index uint64) {
 }
 
 func (c *Coordinator) TriggerSnapshot() error {
-	return c.triggerSnapshot(c.LastApplied())
+	// The Raft loop owns both application and capture, including publication
+	// to the WAL. A later configuration cannot overtake the snapshot.
+	if c.shuttingDown.Load() {
+		return ErrShuttingDown
+	}
+	if c.LastApplied() == 0 {
+		return nil
+	}
+	result := make(chan error, 1)
+	select {
+	case c.snapshotRequests <- result:
+		return <-result
+	case <-c.stopCtx.Done():
+		return ErrShuttingDown
+	}
 }
 
 func (c *Coordinator) UpdateMetrics() {

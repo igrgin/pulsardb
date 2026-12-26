@@ -135,14 +135,25 @@ applied progress with the last snapshot index. The default interval is
 30,000 Raft entries. Automatic and manual snapshots record the current
 voters and learners in Raft's `ConfState`.
 
-When a leader [adds or promotes a peer](../internal/raft/coordinator/apply.go),
-it requests a snapshot at the index of the change. Capture skips an empty
-keyspace. Otherwise the [Raft loop](../internal/raft/coordinator/loop.go)
-waits for capture to finish so the image excludes later entries. This also
-delays ticks, incoming messages, heartbeats and subsequent writes. If the
-leader misses enough heartbeats, followers can start an election. With the
-default 100 ms tick and 10 election ticks, that can happen after about a
-second without a heartbeat.
+The [Raft loop](../internal/raft/coordinator/loop.go) handles manual requests
+between Ready batches. When a leader [adds or promotes a peer](../internal/raft/coordinator/apply.go),
+it captures at the index of the change, before applying the next entry.
+This keeps the image, voter list and index together. Capture skips an empty
+keyspace. Snapshot work delays ticks, incoming messages, heartbeats and
+subsequent writes. With the default 100 ms tick and 10 election ticks,
+followers can start an election after about a second without a heartbeat.
+
+Before manual or membership capture, a multi-voter leader using lease reads
+records the current term and the last log index in storage. It returns gRPC
+`Unavailable` for lease reads in that term until the commit index passes
+the recorded log end. Even an uncommitted entry already in storage might
+have gone out to peers before the pause. Replication beyond that index
+requires the loop to resume. The leader proposes an empty entry after the
+attempt so reads can recover without a client write. A subsequent election
+establishes leadership in a new term through Raft's usual rules.
+
+This safeguard covers those two capture paths. Periodic capture and other
+process pauses still carry the [timing risk of lease reads](correctness.md#read-freshness-and-progress).
 
 The store serializes the whole keyspace. Storage writes and syncs a separate
 file under `snapshot/`, then records metadata in `wal/` and syncs the WAL.

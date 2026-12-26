@@ -110,7 +110,7 @@ func (c *Coordinator) applyConfChange(entry raftpb.Entry) {
 	// LastApplied still points to the preceding entry. Capture the new
 	// membership here, before the apply loop can process another entry.
 	if confState != nil && cc.NodeID != c.node.ID() && c.IsLeader() {
-		if err := c.triggerSnapshot(entry.Index); err != nil {
+		if err := c.forceSnapshot(entry.Index); err != nil {
 			slog.Warn("failed to snapshot new member", "peer_id", cc.NodeID, "error", err)
 		}
 	}

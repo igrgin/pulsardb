@@ -16,6 +16,7 @@ import (
 	"pulsardb/internal/metrics"
 	"pulsardb/internal/raft"
 	"pulsardb/internal/raft/coordinator"
+	"pulsardb/internal/raft/ports"
 	"pulsardb/internal/statemachine"
 	"pulsardb/internal/storage"
 	"pulsardb/internal/transport"
@@ -51,6 +52,7 @@ func allocPort() int {
 }
 
 type TestClusterConfig struct {
+	WrapRaftNode           func(ports.RaftNode) ports.RaftNode
 	TickInterval           time.Duration
 	ElectionTick           int
 	SnapCount              uint64
@@ -249,7 +251,10 @@ func (c *Cluster) StartNode(
 		},
 	}
 
-	raftNodeAdapter := coordinator.NewRaftNodeAdapter(raftNode)
+	var raftNodeAdapter ports.RaftNode = coordinator.NewRaftNodeAdapter(raftNode)
+	if c.config.WrapRaftNode != nil {
+		raftNodeAdapter = c.config.WrapRaftNode(raftNodeAdapter)
+	}
 	transportAdapter := coordinator.NewTransportAdapter(raftNode)
 
 	Coordinator := coordinator.New(

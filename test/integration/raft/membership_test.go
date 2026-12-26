@@ -109,6 +109,7 @@ func TestAddNodeToCluster(t *testing.T) {
 func TestRemoveNodeFromCluster(t *testing.T) {
 	cfg := helper.DefaultConfig
 	cfg.SnapCount = 10
+	logHistory := recordSnapshots(&cfg)
 	c := helper.NewCluster(t, &cfg, "info")
 
 	c.StartNodes(5, 60, false)
@@ -135,7 +136,7 @@ func TestRemoveNodeFromCluster(t *testing.T) {
 	require.GreaterOrEqual(t, len(followers), 2)
 	victimID, survivor := followers[0].ID, followers[1]
 	voters := []uint64{1, 2, 3, 4, 5}
-	requireSavedSnapshot(t, survivor, cfg.SnapCount, voters, nil)
+	logHistory.requireSavedSnapshot(t, survivor, cfg.SnapCount, voters, nil)
 	beforeRemoval := survivor.RaftNode.Storage().SnapshotIndex()
 
 	t.Logf("Removing node %d (leader is %d)", victimID, leaderID)
@@ -162,7 +163,7 @@ func TestRemoveNodeFromCluster(t *testing.T) {
 	}
 
 	require.NoError(t, c.WaitForConvergence(5*time.Second))
-	requireSavedSnapshot(t, survivor, beforeRemoval+cfg.SnapCount, remaining, nil)
+	logHistory.requireSavedSnapshot(t, survivor, beforeRemoval+cfg.SnapCount, remaining, nil)
 	require.NoError(t, c.RestartNode(survivor.ID))
 	reopened := c.GetNode(survivor.ID)
 	require.ElementsMatch(t, remaining, reopened.RaftNode.ConfState().Voters)

@@ -6,20 +6,60 @@ import (
 	"os"
 	"path/filepath"
 	"pulsardb/convert"
+	"pulsardb/internal/raft/ports"
 	"pulsardb/internal/storage"
 	commandeventspb "pulsardb/internal/transport/gen/command"
 	"pulsardb/test/integration/helper"
-	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	etcdraft "go.etcd.io/raft/v3"
 	"go.etcd.io/raft/v3/raftpb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
-func requireSavedSnapshot(t *testing.T, node *helper.TestNode, minIndex uint64, voters, learners []uint64) {
+type snapshotNode struct {
+	ports.RaftNode
+	wal ports.WALStorage
+}
+
+func (n snapshotNode) Storage() ports.WALStorage { return n.wal }
+
+type logPosition struct{ nodeID, index uint64 }
+type snapshotHistory struct {
+	committed sync.Map // logPosition -> raftpb.Entry
+}
+
+type recordingWAL struct {
+	ports.WALStorage
+	id      uint64
+	history *snapshotHistory
+}
+
+func (w recordingWAL) SaveReady(rd etcdraft.Ready) error {
+	if err := w.WALStorage.SaveReady(rd); err != nil {
+		return err
+	}
+	// Record Raft's committed history before application. Physical WAL records
+	// can include a longer, discarded suffix before a replacement entry.
+	for _, e := range rd.CommittedEntries {
+		w.history.committed.Store(logPosition{w.id, e.Index}, e)
+	}
+	return nil
+}
+
+func recordSnapshots(cfg *helper.TestClusterConfig) *snapshotHistory {
+	h := &snapshotHistory{}
+	cfg.WrapRaftNode = func(n ports.RaftNode) ports.RaftNode {
+		return snapshotNode{n, recordingWAL{n.Storage(), n.ID(), h}}
+	}
+	return h
+}
+
+func (h *snapshotHistory) requireSavedSnapshot(t *testing.T, node *helper.TestNode, minIndex uint64, voters, learners []uint64) {
 	t.Helper()
 	wal := node.RaftNode.Storage()
 	// LastApplied can advance before the automatic snapshot finishes syncing.
@@ -33,17 +73,9 @@ func requireSavedSnapshot(t *testing.T, node *helper.TestNode, minIndex uint64, 
 	require.ElementsMatch(t, voters, snap.Metadata.ConfState.Voters)
 	require.ElementsMatch(t, learners, snap.Metadata.ConfState.Learners)
 
-	// Compare with the committed WAL record, independent of Raft's in-memory snapshot.
-	entries, err := wal.EntriesAfter(snap.Metadata.Index - 1)
-	require.NoError(t, err)
-	// A replaced suffix can leave an older record at the same index.
-	for _, entry := range slices.Backward(entries) {
-		if entry.Index == snap.Metadata.Index {
-			require.Equal(t, entry.Term, snap.Metadata.Term)
-			return
-		}
-	}
-	t.Fatalf("no WAL entry at snapshot index %d", snap.Metadata.Index)
+	entry, ok := h.committed.Load(logPosition{node.ID, snap.Metadata.Index})
+	require.True(t, ok, "missing committed entry for node %d at index %d", node.ID, snap.Metadata.Index)
+	require.Equal(t, entry.(raftpb.Entry).Term, snap.Metadata.Term)
 }
 
 func requireSnapshotData(t *testing.T, node *helper.TestNode, want map[string]string) {
@@ -72,6 +104,7 @@ func TestAutomaticSnapshotRestart(t *testing.T) {
 			cfg := helper.DefaultConfig
 			cfg.SnapCount = interval
 			cfg.TickInterval = 20 * time.Millisecond
+			logHistory := recordSnapshots(&cfg)
 			c := helper.NewCluster(t, &cfg, "info")
 			c.StartNodes(1, 5, false)
 
@@ -88,7 +121,7 @@ func TestAutomaticSnapshotRestart(t *testing.T) {
 			}
 
 			if interval == 10 {
-				requireSavedSnapshot(t, node, interval, []uint64{1}, nil)
+				logHistory.requireSavedSnapshot(t, node, interval, []uint64{1}, nil)
 				require.Equal(t, interval, node.RaftNode.Storage().SnapshotIndex())
 				requireSnapshotData(t, node, map[string]string{"k": atCapture})
 			} else {
@@ -117,6 +150,7 @@ func TestAutomaticSnapshotQuorum(t *testing.T) {
 			cfg := helper.DefaultConfig
 			cfg.SnapCount = 10
 			cfg.TickInterval = 50 * time.Millisecond
+			logHistory := recordSnapshots(&cfg)
 			c := helper.NewCluster(t, &cfg, "info")
 			c.StartNodes(3, 10, false)
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -129,7 +163,7 @@ func TestAutomaticSnapshotQuorum(t *testing.T) {
 			require.NoError(t, c.WaitForConvergence(5*time.Second))
 			voters := []uint64{1, 2, 3}
 			for _, id := range voters {
-				requireSavedSnapshot(t, c.GetNode(id), cfg.SnapCount, voters, nil)
+				logHistory.requireSavedSnapshot(t, c.GetNode(id), cfg.SnapCount, voters, nil)
 			}
 			for _, id := range voters {
 				require.NoError(t, c.StopNode(id))
@@ -180,6 +214,7 @@ func TestAutomaticSnapshotLearnerPromotion(t *testing.T) {
 	// Leave room for elections and promotion before the second automatic capture.
 	cfg.SnapCount = 20
 	cfg.PromotionCheckInterval = time.Hour // Promote explicitly after the restart.
+	logHistory := recordSnapshots(&cfg)
 	c := helper.NewCluster(t, &cfg, "info")
 	c.StartNodes(3, 10, false)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -200,7 +235,7 @@ func TestAutomaticSnapshotLearnerPromotion(t *testing.T) {
 			lastValue = fmt.Sprintf("value-%d", i)
 			require.NoError(t, c.Set(ctx, "k", lastValue))
 		}
-		requireSavedSnapshot(t, node, before+cfg.SnapCount, voters, learners)
+		logHistory.requireSavedSnapshot(t, node, before+cfg.SnapCount, voters, learners)
 		return lastValue
 	}
 
@@ -243,12 +278,12 @@ func TestAutomaticSnapshotLearnerPromotion(t *testing.T) {
 
 	// Leadership can change between proposal and application. Find the voter
 	// that captured the configuration change at its actual log index.
-	entries, err := c.GetNode(learner).RaftNode.Storage().EntriesAfter(beforePromotion)
-	require.NoError(t, err)
 	var promotionIndex uint64
-	for _, entry := range entries {
-		if entry.Type == raftpb.EntryConfChange {
-			promotionIndex = entry.Index
+	end := c.GetNode(learner).RaftNode.Storage().HardState().Commit
+	for i := beforePromotion + 1; i <= end; i++ {
+		entry, ok := logHistory.committed.Load(logPosition{learner, i})
+		if ok && entry.(raftpb.Entry).Type == raftpb.EntryConfChange {
+			promotionIndex = i
 			break
 		}
 	}
@@ -265,7 +300,7 @@ func TestAutomaticSnapshotLearnerPromotion(t *testing.T) {
 	require.NotNil(t, capturedBy, "no voter saved the promotion at index %d", promotionIndex)
 	require.Less(t, promotionIndex, nextAutomatic[capturedBy.ID],
 		"an automatic snapshot could mask a missing promotion snapshot on voter %d", capturedBy.ID)
-	requireSavedSnapshot(t, capturedBy, promotionIndex, all, nil)
+	logHistory.requireSavedSnapshot(t, capturedBy, promotionIndex, all, nil)
 	requireSnapshotData(t, capturedBy, map[string]string{"k": lastValue})
 	checkCapture(all, nil)
 	require.NoError(t, c.Set(ctx, "after-promotion", "ok"))
@@ -273,7 +308,9 @@ func TestAutomaticSnapshotLearnerPromotion(t *testing.T) {
 }
 
 func TestManualSnapshotTrigger(t *testing.T) {
-	c := helper.NewCluster(t, nil, "info")
+	cfg := helper.DefaultConfig
+	logHistory := recordSnapshots(&cfg)
+	c := helper.NewCluster(t, &cfg, "info")
 
 	c.StartNodes(3, 60, false)
 
@@ -299,7 +336,7 @@ func TestManualSnapshotTrigger(t *testing.T) {
 	}
 
 	require.Equal(t, beforeSnap, leader.RaftNode.Storage().SnapshotIndex())
-	requireSavedSnapshot(t, leader, beforeSnap, []uint64{1, 2, 3}, nil)
+	logHistory.requireSavedSnapshot(t, leader, beforeSnap, []uint64{1, 2, 3}, nil)
 	requireSnapshotData(t, leader, history)
 }
 

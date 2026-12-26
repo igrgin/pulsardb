@@ -68,6 +68,10 @@ with node IDs, ports and paths. Keep the originals for comparison.
 - **Wrong node.** `FailedPrecondition` can carry `NotLeaderDetails`.
   Match the leader ID to its client port. Leadership can change after the
   startup log. If a write timed out, establish its outcome before retrying.
+- **Waiting for quorum after snapshot.** A multi-voter leader in lease
+  mode can return `Unavailable` during manual capture or a membership
+  change. Retry the GET on the current leader after a quorum confirms
+  progress. See [snapshots and restart](architecture.md#snapshots-and-restart).
 - **Unexpected command errors.** Capture the request ID, key, gRPC status
   and response fields. Enable `app.log-level: debug` in the temporary YAML
   before starting nodes. Use synthetic values and inspect logs before sharing.

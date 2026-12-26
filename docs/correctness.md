@@ -85,7 +85,7 @@ The coordinator separately restores the keyspace. Check both paths.
 | Snapshot and later writes | An image from index 24 was advertised at 34. A follower returned 60 of 100 expected values despite matching the leader's applied index. | Keep a follower offline across capture and later writes. Restart the source, let the follower catch up and read every key. |
 | Replaced WAL suffix | A former leader replayed three discarded writes after a clean restart. Physical records can contain competing entries at the same index. | Replace an isolated leader's suffix, reconnect it and reopen twice. Check surviving values and absence of the discarded keys. |
 | Failed restore or apply | A damaged image left 35 keys missing at an apparently current index. [Apply and replay](../internal/raft/coordinator/apply.go) can advance past a failed entry. | Corrupt a snapshot and inject an apply failure in separate runs. Require progress to stop at the last verified state. Block affected reads until a verified rebuild, then check old values and a new write. |
-| Automatic snapshots | A single voter [restarted with zero voters](https://github.com/igrgin/pulsardb/issues/20). [Capture](../internal/raft/coordinator/snapshot.go) now records the applied configuration. It cannot repair missing membership in older snapshots. | The [snapshot tests](../test/integration/raft/snapshot_test.go) check terms against committed WAL entries, two successive restarts with and without capture, loss and restoration of quorum, and learner promotion. The [removal test](../test/integration/raft/membership_test.go) reopens a surviving voter after a second snapshot. |
+| Automatic snapshots | A single voter [restarted with zero voters](https://github.com/igrgin/pulsardb/issues/20). [Capture](../internal/raft/coordinator/snapshot.go) now records the applied configuration. It cannot repair missing membership in older snapshots. | The [snapshot tests](../test/integration/raft/snapshot_test.go) check terms against the committed entries Raft delivered in each saved Ready, two successive restarts with and without capture, loss and restoration of quorum, and learner promotion. The [removal test](../test/integration/raft/membership_test.go) reopens a surviving voter after a second snapshot. |
 | Runtime membership | After restart and leadership transfer, a missing peer address led reconciliation to remove a runtime-added voter. | Add and promote a learner, restart an original voter, transfer leadership and check that all members remain reachable and replicate. |
 
 The [full restart test](../test/integration/raft/recovery_test.go) can log
@@ -134,7 +134,10 @@ but cannot, on its own, identify which caller wrote it.
   the old value in 15 of 15 trials. Quorum reads timed out in that schedule.
   Test the modes separately. For a design that tolerates long pauses, require
   a fresh result or an explicit error on resume and a successful current
-  read after recovery.
+  read after recovery. The [promotion test](../test/integration/raft/snapshot_failover_test.go)
+  pauses the old leader while it saves a snapshot, commits a new value
+  elsewhere and requires a direct GET on the old leader to return
+  `Unavailable`. It checks the current value again after catch-up.
 
 ## Operational readiness
 
@@ -192,7 +195,7 @@ go test -p 1 -count=1 -run \
 
 # Recovery and membership
 go test -p 1 -count=1 -v -run \
-  '^Test(AutomaticSnapshot.*|ManualSnapshotTrigger|RemoveNodeFromCluster)$' ./test/integration/raft
+  '^Test(AutomaticSnapshot.*|ManualSnapshotTrigger|SlowPromotionLeaseRead|RemoveNodeFromCluster)$' ./test/integration/raft
 go test -p 1 -count=1 -v -run \
   '^(TestRecoveryFromWALOnly|TestFullClusterShutdownAndRestart|TestFollowerCatchUpViaSnapshot|TestConfStatePersistsAcrossRestart)$' \
   ./test/integration/raft
