@@ -1,5 +1,12 @@
 # PulsarDB vs etcd Benchmark Comparison
 
+> [!WARNING]
+> This document preserves the original PulsarDB thesis benchmark evaluation and its conclusions.
+> Results reflect the implementation, configuration and hardware used during that evaluation.
+>
+> For current correctness limitations and subsequent research findings, see [Correctness](correctness.md).
+> For future performance evaluations, see [Benchmarking](benchmarking.md).
+
 This document summarizes the benchmark comparison between PulsarDB and etcd from the thesis evaluation. The results
 should be read as observations from one concrete deployment, not as universal performance claims about either system.
 

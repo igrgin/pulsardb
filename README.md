@@ -16,6 +16,12 @@ restarts, network faults and leader changes.
 
 ![PulsarDB architecture](docs/images/pulsardb-architecture-v2.png)
 
+Follow a request through the [architecture](docs/architecture.md), then
+check the [correctness properties](docs/correctness.md) it depends on.
+Use the [benchmarking guide](docs/benchmarking.md) to compare experiments.
+Record [architectural decisions](docs/architecture.md#architectural-decisions)
+with the evidence behind them.
+
 ## Features
 
 - Distributed key-value API with `SET`, `GET`, and `DELETE` commands.
