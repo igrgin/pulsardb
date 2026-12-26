@@ -20,7 +20,10 @@ PulsarDB is a Go database with one Raft group and an in-memory keyspace.
 
 ## Correctness targets by change
 
-For database work, check [known limits](README.md#current-limits) and [test gaps](docs/testing.md#coverage-gaps).
+For database work, review [known limits](README.md#current-limits) and
+[test gaps](docs/testing.md#coverage-gaps). Check every correctness property
+affected by the change. Compare failures against the original revision.
+Fix regressions and report pre-existing violations separately.
 
 - **Raft persistence.** Verify required syncs finish before dependent messages are sent.
   Inject a sync failure and confirm those messages stay unsent.
@@ -40,8 +43,8 @@ For database work, check [known limits](README.md#current-limits) and [test gaps
 
 ## Verification and delivery
 
-- Use [checks by path](docs/testing.md#what-ci-runs). Docs alone need only the Python checks.
-  For a full run, `make verify` includes `make check`.
+- Select and run [checks by changed path](docs/testing.md#what-ci-runs).
+  Verify changed heading links against their destinations.
 - For bugs, confirm the regression test runs, fails before the fix and passes afterwards.
 - For stateful changes, compare results after reopening with an
   [independent client history](docs/testing.md#evidence-for-stateful-changes).
