@@ -12,8 +12,9 @@ Prometheus metrics.
 
 Follow a request through the [architecture](docs/architecture.md), then
 check the [correctness properties](docs/correctness.md) it depends on.
-Use the [benchmarking guide](docs/benchmarking.md) to compare experiments
-and the [decision template](docs/decisions/README.md) to record a choice.
+Use the [benchmarking guide](docs/benchmarking.md) to compare experiments.
+Record [architectural decisions](docs/architecture.md#architectural-decisions)
+with the evidence behind them.
 
 ## Features
 

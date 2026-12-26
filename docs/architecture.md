@@ -216,5 +216,20 @@ boundary. A future design could assign key ranges to separate Raft groups.
 It would need range routing, group-specific persistence and request identity,
 fair scheduling of shared transport and explicit cross-range semantics.
 A single hot range could still saturate one leader. Measure that workload
-and prove independent recovery before selecting a design. Record any
-adopted design in the [decision log](decisions/README.md).
+and prove independent recovery before selecting a design.
+
+## Architectural decisions
+
+Record a design choice in the issue or pull request where it was made.
+Link the evidence behind the decision and answer four questions.
+
+1. What problem are we solving?
+2. What alternatives did we investigate?
+3. What did we choose and why?
+4. What would make us reconsider?
+
+Reserve a separate file for decisions that span components, are costly
+to reverse and depend on assumptions the code cannot explain. For example,
+how long PulsarDB remembers request IDs for retries could affect the client
+API, replicated state and snapshot format. Record which retry patterns
+justify the retention period.
