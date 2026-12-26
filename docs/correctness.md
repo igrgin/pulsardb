@@ -9,13 +9,19 @@ and replies.
 | Property | Status | Expected behavior |
 |---|---|---|
 | [Deterministic application](#state-machine) | Partially verified | Applying the same committed commands in order produces the same typed values and deletions. |
+| [Durability](#durability) | Known violation | After a failure covered by the write guarantee, the recovered state reflects every acknowledged mutation in order. |
 | [Snapshot consistency](#recovery-and-membership) | Known violation | The image, index, term and membership describe the same point in history. |
-| [WAL replay](#recovery-and-membership) | Known violation | Restart preserves acknowledged writes. Superseded and uncommitted writes stay invisible. |
+| [WAL replay](#recovery-and-membership) | Known violation | Replay applies the committed suffix after the snapshot in order, excluding discarded and uncommitted entries. |
+| [Recovery integrity](#recovery-and-membership) | Known violation | A replica never serves partial state or advances its applied index past a failed entry. |
 | [Membership](#recovery-and-membership) | Known violation | Restart preserves voters and learners and allows the group to make progress. |
+| [Failure isolation](#write-outcomes-and-retries) | Known violation | An invalid or expired request cannot prevent unrelated valid work from completing or damage later snapshots. |
 | [Batch isolation](#write-outcomes-and-retries) | Known violation | Each caller receives its own result. One deadline cannot decide another caller's outcome. |
 | [Request idempotency](#write-outcomes-and-retries) | Unimplemented | Repeating a logical operation after losing its reply would have no additional effect. |
 | [Concurrent quorum reads](#read-freshness-and-progress) | Known violation | Independent reads complete when a healthy majority is available and replicas catch up. |
 | [Lease reads](#read-freshness-and-progress) | Timing dependent | A successful read must reflect prior completed writes within the mode's timing assumptions. |
+| [Operational readiness](#operational-readiness) | Known violation | A node reports ready only when it can safely serve the operations advertised for its role. |
+| [Bounded resource use](#resource-limits) | Known violation | Pending requests, queues and retained WAL data stay within limits as a fixed keyspace is overwritten. |
+| [Graceful degradation](#progress-under-load) | Known violation | Overload causes backpressure or explicit rejection. The cluster resumes normal progress when pressure subsides. |
 
 These observations come from [516a86a](https://github.com/igrgin/pulsardb/tree/516a86ad6523554a2d786cab01a97282555fe4ec).
 Some experiments ran outside the repository. The [focused checks](#focused-checks)
@@ -51,8 +57,22 @@ exercise the supported types.
 To check equivalence, run the same history through live application, WAL
 replay and snapshot restore plus replay. Compare types, overwritten values,
 deleted keys and keys never written. Include zero, false and empty values.
-A SET with no selected value variant currently passes wrapper validation
-and can break the next snapshot. Test it separately from valid empty values.
+
+## Durability
+
+Record which failures the configuration must tolerate and when a client
+can receive success. The default `raft.wal.no-sync: true` skips per-record
+syncs. [Raft still requests a sync](architecture.md#what-a-ready-contains)
+through `Ready.MustSync`. Inject a failure at that sync and check that the
+replica sends no messages or acknowledgments that depend on it.
+
+Record successful writes, overwrites and deletes outside the cluster.
+Track ambiguous timeouts separately. Run a clean restart as a control,
+then repeat with an abrupt process exit. Compare the recovered values and
+absent keys with the client history on every replica serving reads.
+The [snapshot catch-up case](#recovery-and-membership) below lost visibility
+of acknowledged writes after restart. It does not establish that the WAL
+lost bytes on disk. Power-loss durability remains unverified.
 
 ## Recovery and membership
 
@@ -63,7 +83,7 @@ The coordinator separately restores the keyspace. Check both paths.
 |---|---|---|
 | Snapshot and later writes | An image from index 24 was advertised at 34. A follower returned 60 of 100 expected values despite matching the leader's applied index. | Keep a follower offline across capture and later writes. Restart the source, let the follower catch up and read every key. |
 | Replaced WAL suffix | A former leader replayed three discarded writes after a clean restart. Physical records can contain competing entries at the same index. | Replace an isolated leader's suffix, reconnect it and reopen twice. Check surviving values and absence of the discarded keys. |
-| Failed restore or apply | A damaged image left 35 keys missing at an apparently current index. Apply errors can also be logged and skipped. | Inject a decode failure. Require progress to stop at the last successful entry or a verified rebuild before serving later reads. |
+| Failed restore or apply | A damaged image left 35 keys missing at an apparently current index. [Apply and replay](../internal/raft/coordinator/apply.go) can advance past a failed entry. | Corrupt a snapshot and inject an apply failure in separate runs. Require progress to stop at the last verified state. Block affected reads until a verified rebuild, then check old values and a new write. |
 | Automatic snapshots | [Automatic capture](../internal/raft/coordinator/snapshot.go) passes nil for membership. A single voter restarted with zero voters. | Run [the snapshot and control cases](https://github.com/igrgin/pulsardb/issues/20). Check membership, the last acknowledged value and a new write. |
 | Runtime membership | After restart and leadership transfer, a missing peer address led reconciliation to remove a runtime-added voter. | Add and promote a learner, restart an original voter, transfer leadership and check that all members remain reachable and replicate. |
 
@@ -77,6 +97,12 @@ Check gRPC status, response success and command error. A timeout after
 proposal leaves the outcome unknown. A later GET shows the current value
 but cannot, on its own, identify which caller wrote it.
 
+- **Failure isolation.** A SET with no selected value variant passes
+  [validation](../internal/command/processor.go) and can break the next
+  snapshot. Submit it alongside a request that expires before admission
+  and a valid SET. Reject the first two before proposal. Verify that the
+  valid SET succeeds, survives snapshot and restart, and retains its type.
+  Repeat with zero, false and an empty string as valid values.
 - **Batch isolation.** The [batcher](../internal/command/batcher.go) takes
   the earliest deadline. When a test delayed the proposal by 150 ms, a caller
   with a 70 ms deadline caused a second caller with 2 s to receive gRPC OK with
@@ -109,13 +135,49 @@ but cannot, on its own, identify which caller wrote it.
   a fresh result or an explicit error on resume and a successful current
   read after recovery.
 
+## Operational readiness
+
+The [metrics server](../internal/metrics/server.go) answers `/health` with
+OK even before the cluster elects a leader. It checks process liveness.
+The [coordinator](../internal/raft/coordinator/coordinator.go) continues
+after a restore error. [Startup](../cmd/main.go) can then log
+`Database Ready` once the quorum check passes and the client listener starts.
+
+Start without a quorum, then repeat with a failed restore. Compare the
+reported status with actual client results. Require the node to stay
+unready until recovery and catch-up succeed. Afterward, read a known value,
+confirm a deletion and send a new write to the leader. A follower should
+still reject a direct write. Repeat the checks during a leadership change.
+
+## Resource limits
+
+The [processor](../internal/command/processor.go) keeps reply channels in
+`Pending` after success. [Snapshot capture](../internal/raft/coordinator/snapshot.go)
+also calls `SaveSnapshot` before `Compact`. [Storage](../internal/raft/storage.go)
+can discard the index mappings needed to truncate the WAL prefix.
+
+Set limits for in-flight work, queue depth and retained log bytes before
+the run. Overwrite a fixed set of keys with unique request IDs across
+several snapshot and compaction cycles. Include cancellations and a slow
+peer. Check peak queue depth, heap and WAL size. Once traffic stops and
+the peer catches up, queues should drain and pending counts should return
+to baseline. Check that the retained WAL stays within the stated bound
+and still supports restart.
+
 ## Progress under load
 
 A batch of ten roughly 600 KB writes stalled even a later small write.
 A roughly 6 MB snapshot also failed to reach a returning node. Check
 serialized peer message sizes and recovery after rejection alongside
-single-request limits. During shutdown, exercise queued sends under the
-race detector and verify that canceled reads never pass the read barrier.
+single-request limits.
+
+[Raise the offered load](benchmarking.md#reproducible-comparison) above
+capacity and then reduce it. Repeat with a slow follower and a healthy
+majority. Record latency, successful operations, explicit rejections and
+timeouts separately. Check that the cluster limits admission, continues
+to commit work and serves a small write and read after the load falls
+without a restart. During shutdown, exercise queued sends under the race
+detector and verify that canceled reads never pass the read barrier.
 
 ## Focused checks
 
