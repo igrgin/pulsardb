@@ -53,7 +53,8 @@ with node IDs, ports and paths. Keep the originals for comparison.
 | When is a write proposed? | [Batcher](../internal/command/batcher.go), [coordinator](../internal/raft/coordinator/coordinator.go) |
 | When can a read run? | [ReadIndex waiters](../internal/raft/coordinator/propose.go) and [application](../internal/raft/coordinator/apply.go) |
 | Where does a value live? | [State machine](../internal/statemachine/statemachine.go), [in-memory store](../internal/storage/store.go), [conversion helpers](../convert/) |
-| What survives a restart? | [Raft storage](../internal/raft/storage.go), [snapshots](../internal/raft/coordinator/snapshot.go) and [Ready loop](../internal/raft/coordinator/loop.go) |
+| When are entries persisted and applied? | [Ready loop](../internal/raft/coordinator/loop.go) and [Raft storage](../internal/raft/storage.go) |
+| What survives a restart? | [Snapshot capture](../internal/raft/coordinator/snapshot.go), [WAL reconstruction](../internal/raft/storage.go) and [coordinator recovery](../internal/raft/coordinator/apply.go) |
 
 ## Troubleshooting
 

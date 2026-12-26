@@ -1,7 +1,8 @@
 # Testing PulsarDB
 
-Run `make setup` from the module root. The [Makefile](../Makefile) is the
-shared entry point for local checks and GitHub Actions.
+Choose [checks by changed path](#what-ci-runs). Before running Go checks
+on a fresh checkout, run `make setup` from the module root. The
+[Makefile](../Makefile) defines the local Go commands used in CI.
 
 | Command | What runs |
 |---|---|
@@ -27,11 +28,11 @@ packages. The restart tests have the assertion limits described below.
 base or the complete range of a push to main. It checks local file links in
 Markdown and tests the [selection rules](../.github/scripts/ci.py) first.
 
-| Changed paths | Go checks |
-|---|---|
-| Only README, AGENTS, CONTRIBUTING, Markdown under `docs/`, documentation images, the PR template or editor metadata | None |
-| Only `*_test.go` files directly in the command, Raft or transport integration packages | Formatting and the affected packages |
-| Everything else, including shared helpers, configuration, workflows, mixed changes and unavailable diffs | `make check` and all integration packages |
+| Changed paths | Go checks in CI | Local equivalent |
+|---|---|---|
+| Only README, AGENTS, CONTRIBUTING, Markdown under `docs/`, documentation images, the PR template or editor metadata | None | Run just the two Python checks below |
+| Only `*_test.go` files directly in the command, Raft or transport integration packages | Formatting and the affected packages | Run the package command below for each affected suite |
+| Everything else, including shared helpers, configuration, workflows, mixed changes and unavailable diffs | `make check` and all integration packages | Run `make verify` once |
 
 Each selected package runs on a separate Linux runner. This lets packages
 run in parallel without competing for the same ports. A new commit cancels
@@ -39,11 +40,19 @@ the previous run on that PR. Pushes to main run independently. The final
 `verify` check requires successful change detection and all selected jobs.
 It accepts a skipped Go matrix only when the selection is explicitly empty.
 
-To reproduce an individual job, use `make setup` followed by, for example,
-`make check-fmt test-integration INTEGRATION_PACKAGES=./test/integration/raft`.
-To check the workflow helpers locally, run the following from the root with
-Python 3. They use the standard library. The link check covers inline links
-and images to local files. It skips external URLs and heading fragments.
+For one integration package, substitute its path in this command.
+
+```sh
+make check-fmt test-integration INTEGRATION_PACKAGES=./test/integration/raft
+```
+
+For concurrency or lifecycle changes, also [run the affected tests](#focus-a-run)
+with `-race`.
+
+For the documentation and CI selection checks, run these commands from
+the root with Python 3. They use the standard library. The link check covers
+inline links and images to local files. It skips external URLs and heading
+fragments, so verify changed heading links against their destinations.
 
 ```sh
 python3 .github/scripts/check_links.py

@@ -1,62 +1,40 @@
-# Working on PulsarDB
+# PulsarDB
 
-PulsarDB is an experimental Go database. One Raft group replicates an
-in-memory keyspace. Treat acknowledged writes, order, membership and
-recovery as client-visible behavior.
+PulsarDB is an experimental Go database with one Raft group and an in-memory keyspace.
 
-## Find the owner
+## Before changing code
 
-- Start at [main](cmd/main.go) for startup, readiness and shutdown.
-- Follow the [client API](internal/transport/protos/command_events.proto)
-  through the [handler](internal/transport/handler/command.go) into
-  [command processing](internal/command/processor.go) and
-  [batching](internal/command/batcher.go).
-- Start with the [Ready loop](internal/raft/coordinator/loop.go) for
-  persistence, message ordering, read barriers and application.
-- Compare [Raft storage](internal/raft/storage.go) with the
-  [state machine](internal/statemachine/statemachine.go) for restart work.
-  Check live apply, replay and snapshot restore separately.
-- See [development](docs/development.md) for node configuration,
-  diagnostics and the difference between production and test wiring.
+- Use the [component map](docs/development.md#follow-the-code) to trace the affected path.
+- Use [disposable clusters](README.md#quick-start). Preserve existing data, even in ignored
+  directories. Change only settings under test and record effective values after each restart.
+- For schema, WAL, snapshot or replay changes, explain wire and disk compatibility before
+  editing. Preserve checked-in protobuf bindings until regeneration is reproducible.
 
-## Work safely
+## Correctness targets by change
 
-- Use the [quick start](README.md#quick-start) or a test-owned temporary
-  directory. Preserve existing node data, including ignored directories.
-- Keep generated protobuf files intact. The repository has no pinned
-  regeneration procedure yet. Account for both wire and disk compatibility
-  before changing a schema, snapshot, WAL record or replay rule.
-- Keep runtime defaults unchanged in experiments unless the default is
-  the subject of the change. Record effective values on every restart.
+For database work, check [known limits](README.md#current-limits) and [test gaps](docs/testing.md#coverage-gaps).
 
-## Correctness targets
+- **Raft persistence.** Verify required syncs finish before dependent messages are sent.
+  Inject a sync failure and confirm those messages stay unsent.
+- **Application.** Apply committed entries in order. Inject a failure and verify the applied
+  index stops at the last success. Reads requiring the failed entry must wait or fail.
+- **Snapshots.** Compare data, voters, learners and term against the history at the recorded
+  index. Exercise both automatic and manual capture.
+- **Recovery.** Trace [WAL reconstruction](internal/raft/storage.go), then snapshot restore
+  and replay in [`recoverState`](internal/raft/coordinator/apply.go). It calls `replayEntry`,
+  bypassing `StateMachine.ApplyReplay`. After restart, verify committed writes survive
+  and deleted, superseded and uncommitted values stay absent.
+- **Writes.** Acknowledge each caller only after its mutation applies. Expire one caller
+  in a shared batch and verify the other caller's reply and stored value independently.
+  Treat a timeout after proposal as an unknown outcome.
+- **Reads.** During failover, require a fresh result or an explicit error. After catch-up,
+  verify exact values and absent keys on every replica allowed to serve reads.
 
-These are requirements to test. The [current limits](README.md#current-limits)
-and [coverage gaps](docs/testing.md#coverage-gaps) include known violations.
+## Verification and delivery
 
-- Persist Raft state in the required order. Preserve required syncs before
-  sending dependent messages. Proposal acceptance alone cannot justify a
-  successful mutation response.
-- Apply committed commands in order. Never advance the applied index past
-  an operation that failed to apply.
-- Match snapshot data, membership, term and index at the same point in
-  history. Exclude superseded and uncommitted entries during recovery.
-- Associate each result with the correct caller. Keep one caller's timeout
-  from deciding a neighbour's outcome. A timeout can leave a write in doubt.
-- Test read freshness across leadership changes and follower catch-up.
-  An index comparison alone cannot establish that the data is correct.
-
-## Verify the change
-
-1. Run `make setup` on a fresh checkout. Use `make build` for the binary
-   and `make fmt` to format handwritten Go.
-2. Reproduce the affected path and its nearest failure case. For a bug,
-   demonstrate the regression before the fix and rerun it afterwards.
-3. Run `make check` for formatting, build, vet and race-enabled unit tests.
-   Run `make verify` for the additional serial integration suite. See
-   [testing](docs/testing.md) for focused and extended runs.
-4. Derive expected state from an independent client history. Check values,
-   absent and deleted keys, and subsequent writes after reopening.
-5. Update the relevant guide when behavior or a command changes. Report the
-   revision, commands, observed results, skipped checks and residual risk.
-   Follow [Contributing](CONTRIBUTING.md) when preparing a pull request.
+- Use [checks by path](docs/testing.md#what-ci-runs). Docs alone need only the Python checks.
+  For a full run, `make verify` includes `make check`.
+- For bugs, confirm the regression test runs, fails before the fix and passes afterwards.
+- For stateful changes, compare results after reopening with an
+  [independent client history](docs/testing.md#evidence-for-stateful-changes).
+- Update affected guides. [Report results](CONTRIBUTING.md#show-the-result), skips and risks.
