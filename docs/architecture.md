@@ -1,0 +1,220 @@
+# How PulsarDB processes a command
+
+PulsarDB runs one Raft group for the entire keyspace. Each process owns a
+replica, an in-memory key-value store, two gRPC listeners and optional
+HTTP metrics. The leader accepts mutations. Every replica applies committed
+entries. The distinction between **committed**, **applied** and **recoverable**
+matters throughout these flows. See [guarantees](guarantees.md) for what
+has failed in practice.
+
+## Ownership and startup
+
+| Component | Owns |
+|---|---|
+| [Process](../cmd/main.go) and [configuration](../internal/configuration/loader.go) | YAML overlays, service wiring, startup deadline and signals |
+| [Transport](../internal/transport/server.go) | Separate client and peer gRPC servers and handler registration |
+| [Command processor](../internal/command/processor.go) and [batcher](../internal/command/batcher.go) | Validation, read/write routing, pending replies and proposal formation |
+| [Coordinator](../internal/raft/coordinator/coordinator.go) | Raft event loop, application progress, read waiters, join and promotion |
+| [Node](../internal/raft/node.go) and [peer client](../internal/raft/client.go) | etcd/raft node, peer addresses, outbound queues and RPCs |
+| [Raft storage](../internal/raft/storage.go) | WAL, snapshot files and the Raft library's in-memory log |
+| [State machine](../internal/statemachine/statemachine.go) and [store](../internal/storage/service.go) | Applying commands, notifying callers and capturing or restoring key-value data |
+
+The process loads [base settings](../internal/static/application.yml) and
+the `APP_PROFILE` overlay. Metrics can start before Raft. The
+[node configuration](../internal/raft/config.go) opens storage, bootstraps
+fresh voters with `StartNode` or calls `RestartNode` for saved state or a
+joining node. A joining node requests admission from peers.
+
+The peer server starts before the coordinator. The coordinator attempts
+application recovery, restores peer state and starts the event, metrics
+and promotion loops. During `WaitForQuorum` a leader requests a read index.
+A follower asks the leader for an index and waits for local application.
+After this check the process launches peer reconciliation, starts the client
+listener and logs `Database Ready`. A timeout can end the process with status
+zero. Even a ready node can have incorrect data after recovery.
+
+## Writes
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant P as Processor and batcher
+    participant R as Leader coordinator
+    participant W as Leader WAL
+    participant F as Raft peers
+    participant S as State machine
+    C->>P: SET or DELETE
+    P->>P: Validate, check leader, queue and flush
+    P->>R: Propose serialized BatchedCommands
+    R->>W: SaveReady and sync when required
+    R->>F: Replicate via peer queues
+    F-->>R: Replication acknowledgements
+    R->>R: Process Ready with committed entries
+    R->>S: Apply each command in order
+    S-->>P: HandleApplied for each event ID
+    P-->>C: Command result if still waiting
+```
+
+The [unary RPC](../internal/transport/protos/command_events.proto) carries
+one operation. The [handler](../internal/transport/handler/command.go)
+maps errors such as a follower write to gRPC status and details. A normal
+response can also carry `success=false` and an error. Read both channels.
+
+The processor checks the key and value wrapper. The leader batches writes
+until 35 commands or 20 ms by default. A flush filters expired callers,
+then a goroutine registers each remaining reply channel by client-supplied
+`event_id` and proposes one encoded batch. The proposal inherits the earliest
+deadline, or a 30-second fallback when no caller has a deadline.
+
+A proposal error can fail all remaining callers. After admission, client
+cancellation cannot retract an entry. Each replica executes the committed
+batch in order and invokes callbacks for individual commands. Pending replies
+are local to each process. ID reuse can overwrite a waiter, and successful
+delivery leaves the registration in the map. This internal batching provides
+neither a client transaction nor retry deduplication.
+
+### What a Ready contains
+
+The [main loop](../internal/raft/coordinator/loop.go) handles ticks, incoming
+peer messages via `Step`, and work returned by etcd/raft in `Ready`.
+Replication and commit can span several Ready cycles. For each cycle the
+coordinator performs these steps in order.
+
+1. `SaveReady` handles an incoming snapshot, appends each new entry and
+   changed hard state (term, vote and commit) to the WAL, and updates
+   `MemoryStorage`. With the default `raft.wal.no-sync: true`, tidwall/wal
+   skips per-write sync. `rd.MustSync` still triggers an explicit WAL sync
+   before outbound messages. Membership and snapshot paths also sync
+   separately. A failure returned by `SaveReady` stops the main loop.
+2. Enqueue outbound Raft messages. A peer processes incoming messages
+   through its own coordinator and persistence path.
+3. Restore a received snapshot into the application store, then match
+   returned read states with waiting requests.
+4. [Apply committed entries](../internal/raft/coordinator/apply.go). Normal
+   entries go to the state machine, including a fallback decoder for a
+   single command. Configuration entries update membership. Applied index
+   changes can release read waiters.
+5. Call `Advance`, then check the automatic snapshot threshold. Some apply
+   errors are logged while progress advances. This is a correctness gap.
+
+## Reads
+
+```mermaid
+flowchart TD
+    G[GET on a replica] --> M{Read mode}
+    M -->|Lease| L{Local leader?}
+    L -->|No| N[Reject follower read]
+    L -->|Yes| I[Request lease-based ReadIndex]
+    M -->|Quorum| Q[Request safe ReadIndex through leader]
+    I --> R[Match ReadState by request context]
+    Q --> R
+    R --> A{Local applied index reached?}
+    A -->|No| W[Wait for application or deadline]
+    W -->|Applied| V[Look up key locally]
+    W -->|Expired| T[Return error]
+    A -->|Yes| V
+    V --> D[Return typed value or NotFound]
+```
+
+The default lease mode enables quorum checking but relies on leader timing.
+Quorum mode allows followers to request a read barrier via Raft. Unlike the
+startup check, a regular follower GET calls the local Raft node's
+`ReadIndex`. The [coordinator](../internal/raft/coordinator/propose.go)
+registers a waiter with a [locally generated context](../internal/raft/ops/readindex.go)
+such as `read-1`. Two followers can send the same context to the leader.
+
+A read state carries the index the replica must reach. The coordinator
+can complete the waiter immediately or when application catches up.
+The processor then reads the local store. A valid barrier cannot detect
+an incorrectly restored store. See [read failures](guarantees.md#read-freshness-and-progress).
+
+## Snapshots and restart
+
+The [snapshot trigger](../internal/raft/coordinator/snapshot.go) compares
+applied progress with the last snapshot index. The default interval is
+30,000 Raft entries. Manual capture supplies the current `ConfState`.
+Automatic capture passes nil, so the resulting metadata can lack current
+voters. The store serializes the whole keyspace. Storage writes and syncs
+a separate file under `snapshot/`, then records metadata in `wal/` and
+syncs the WAL.
+
+Memory compaction and disk reclamation are separate. Saving the snapshot
+removes index mappings through its index. Later `Compact` can fail to find
+a physical WAL position for the older cutoff, leaving old records on disk.
+
+```mermaid
+flowchart TD
+    O[Open saved storage] --> P[Scan WAL records in physical order]
+    P --> S[Select readable snapshot and later entries]
+    S --> M[Rebuild Raft MemoryStorage and hard state]
+    M --> C[Inject membership at commit using available image]
+    C --> R[Restart Raft with recovered applied index]
+    R --> A[Restore stored application snapshot]
+    A --> E[Rescan WAL with EntriesAfter]
+    E --> K[Replay commands into local store]
+    K --> Q[Start loops and wait for quorum]
+    A -->|Restore error logged| Q
+    Q -->|Ready| G[Start client listener]
+    Q -->|Timeout| X[Shut down]
+```
+
+Two recovery paths must agree. [Storage replay](../internal/raft/storage.go)
+reconstructs the log and reports the larger of snapshot index and commit
+as applied to Raft. When voters and a commit exist, it attempts to create
+an in-memory snapshot at commit using the available snapshot payload.
+If that payload is older, the node can later send a follower an image
+labelled ahead of its contents.
+
+[Application recovery](../internal/raft/coordinator/apply.go) separately
+restores the original bytes and scans WAL records after the stored snapshot
+through commit. It uses `replayEntry` and `applyToStorage`, bypassing live
+callbacks. Scanning physical entries does not reconstruct the logical log
+when a later term replaces a suffix. Restore errors can be logged during
+startup and replay errors can be skipped. See [recovery checks](guarantees.md#recovery-and-membership).
+
+## Failover and membership
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant A as Original leader
+    participant B as Remaining voters
+    C->>A: Submit write
+    Note over A: Pause or lose connectivity
+    C-->>C: Deadline expires, outcome unknown
+    B->>B: Elect a leader with a majority
+    C->>B: Send a new operation to the new leader
+    B-->>C: Result after application
+    Note over A: Resume and reconnect
+    B->>A: Reconcile log or send snapshot
+    A->>A: Apply committed history
+    C->>B: Check state before deciding on a retry
+```
+
+This shows the recovery path when a majority can communicate. A paused
+leader can briefly retain an obsolete view on resume. A pending response
+channel does not move with leadership.
+
+The leader can propose admission as a learner. The promotion loop checks
+replication progress, pause state and lag before proposing a voter change.
+[Applying a configuration change](../internal/raft/coordinator/apply.go)
+updates Raft, saves membership and adjusts peer senders and clients.
+Membership IDs and routable addresses are different pieces of state.
+After startup, `ReconcileConfiguredPeers` can propose adding or removing
+members using the local peer map. Stale addresses can put a runtime-added
+voter at risk after a leadership change.
+
+On interrupt or SIGTERM, the process stops transport, command processing,
+the coordinator and metrics in that order. The coordinator attempts
+leadership transfer when applicable, waits for in-flight work, cancels read
+waiters, drains peer queues and stops the node. Shutdown races remain open.
+
+## Where multiple groups would change the design
+
+Every key currently shares a leader, log, commit index and snapshot
+boundary. A future design could assign key ranges to separate Raft groups.
+It would need range routing, group-specific persistence and request identity,
+fair scheduling of shared transport and explicit cross-range semantics.
+A single hot range could still saturate one leader. Measure that workload
+and prove independent recovery before selecting a design. Record any
+adopted design in the [decision log](decisions/README.md).

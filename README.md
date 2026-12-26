@@ -10,6 +10,12 @@ Prometheus metrics.
 
 ![PulsarDB architecture](docs/images/pulsardb-architecture-v2.png)
 
+See the [architecture and request flows](docs/architecture.md) and
+[correctness targets and known failures](docs/guarantees.md) before relying
+on read consistency or recovery. For new work, use the
+[benchmarking guide](docs/benchmarking.md) and
+[decision record format](docs/decisions/README.md).
+
 ## Features
 
 - Distributed key-value API with `SET`, `GET`, and `DELETE` commands.
