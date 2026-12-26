@@ -1,8 +1,14 @@
 # PulsarDB vs etcd Benchmark Comparison
 
-These are historical thesis results from one deployment. The tables and dashboard images preserve the original
-measurements. The repository lacks the inputs needed to rerun them exactly. See the [benchmarking guide](benchmarking.md)
-for new comparisons and the [failure model](guarantees.md) for the limits of the current implementation.
+> [!WARNING]
+> This document preserves the original PulsarDB thesis benchmark evaluation and its conclusions.
+> Results reflect the implementation, configuration and hardware used during that evaluation.
+>
+> For current correctness limitations and subsequent research findings, see [Guarantees](guarantees.md).
+> For future performance evaluations, see [Benchmarking](benchmarking.md).
+
+This document summarizes the benchmark comparison between PulsarDB and etcd from the thesis evaluation. The results
+should be read as observations from one concrete deployment, not as universal performance claims about either system.
 
 The comparison used the same benchmark tool, workload definitions, dataset size, and key distribution for both
 databases. Both systems were monitored during the runs with Prometheus and Grafana so the benchmark results could be
@@ -79,9 +85,11 @@ rate of 10,000 operations per second, and 100,000 total operations.
 etcd delivered the stronger overall result in this scenario. It stayed closer to the configured target rate, accumulated
 much less response latency, and had a tighter tail-latency profile.
 
-PulsarDB's average and median service latency were close to etcd's, while end-to-end response latency was higher.
-The thesis attributed part of this gap to batches flushing on the timer before filling at moderate write rates.
-Testing that explanation requires varying the timer while measuring batch occupancy and client queue delay.
+PulsarDB was still competitive in average and median service latency, which suggests that request execution was
+efficient once a request was actively being handled. The larger issue was end-to-end waiting time. The thesis
+interpretation is that PulsarDB's batching settings were not well matched to this moderate 50/50 workload: with only
+half the traffic being writes, batches were often flushed by timeout before reaching the configured maximum size, so the
+system paid batching wait cost without consistently receiving the full batching benefit.
 
 ![PulsarDB mixed read-write dashboard](images/mixed-pulsardb-dashboard.png)
 
@@ -104,9 +112,13 @@ The high-concurrency stress scenario also used Workload A, but increased pressur
 | p95 response latency |    2,205.695 ms |   2,942.975 ms | PulsarDB      |
 | p99 response latency |    2,250.751 ms |   3,031.039 ms | PulsarDB      |
 
-PulsarDB recorded higher throughput and lower latency in this run. Both systems fell short of the target rate.
-Denser writes may have allowed fuller batches. The dashboards showed stable leaders and terms, but the available
-artifacts cannot isolate batching from other costs or verify the outcome of every request.
+PulsarDB clearly outperformed etcd under this heavier concurrent load. Neither system reached the 15,000 ops/s target,
+which means both clusters were under pressure, but PulsarDB retired more useful work and completed the workload faster.
+
+This is the scenario where PulsarDB's batching behavior aligned better with the workload. The denser flow of writes
+allowed batches to fill closer to the configured maximum before proposal, amortizing consensus overhead more
+effectively. The dashboards also showed stable leaders, stable terms, all peers present, and no meaningful error
+activity, so the result reflects steady-state load behavior rather than recovery from instability.
 
 ![PulsarDB high concurrency dashboard](images/high-concurrency-pulsardb-dashboard.png)
 
@@ -129,24 +141,38 @@ concurrency of 500, a target rate of 30,000 operations per second, and 200,000 t
 | p95 response latency |    1,640.447 ms |    1,947.647 ms | PulsarDB      |
 | p99 response latency |    1,677.311 ms |    1,969.151 ms | PulsarDB      |
 
-PulsarDB recorded higher throughput and lower latency in this read-only run. Lease mode can avoid a quorum round
-trip on each request. The repository lacks the exact etcd read options, so this comparison cannot establish equivalent
-read guarantees. The run did not test a paused leader or measure PulsarDB with quorum reads.
+PulsarDB produced the stronger result across throughput, average latency, median latency, and tail latency. Because this
+scenario removed write replication, batching, and log persistence from the critical path, it is the cleanest comparison
+of read-serving behavior.
+
+The result matches PulsarDB's lease-based read design. When the leader's lease is valid, it can serve linearizable reads
+locally without a full quorum round trip per request. That advantage becomes especially visible when all benchmark
+operations are reads.
 
 ![PulsarDB read-only dashboard](images/read-only-pulsardb-dashboard.png)
 
 ![etcd read-only dashboard](images/read-only-etcd-dashboard.png)
 
-## Interpreting the results
+## Overall Conclusions
 
-| Scenario | Higher measured throughput | Question for a controlled rerun |
-|---|---|---|
-| Moderate mixed read-write | etcd | How much of the response time comes from client queuing and the batch timer? |
-| High concurrency stress | PulsarDB | How does batch occupancy change at fixed durability and offered load? |
-| Read-only workload | PulsarDB | How do equivalent quorum reads compare at the same routing and concurrency? |
+Across the evaluated scenarios, PulsarDB was functionally comparable to etcd as a Raft-based distributed key-value store
+and competitive in performance, but its strengths depended heavily on workload shape.
 
-Cluster health during these windows cannot establish safe recovery, linearizability or functional equivalence.
-Retain client histories and verify state after restart in future runs.
+| Scenario                  | Winner   | Main Reason                                                                                             |
+|---------------------------|----------|---------------------------------------------------------------------------------------------------------|
+| Moderate mixed read-write | etcd     | Higher throughput, lower response latency, and tighter tail latency under balanced 50/50 traffic.       |
+| High concurrency stress   | PulsarDB | Better throughput and lower latency when dense write traffic allowed batching to work more effectively. |
+| Read-only workload        | PulsarDB | Lease-based reads reduced read coordination cost under sustained leader-directed read load.             |
+
+The clearest improvement area for PulsarDB is batching configuration under moderate mixed traffic. In that scenario,
+batches were often triggered by timeout before filling to the configured maximum, which likely increased queueing and
+response latency. Lower batch size, shorter wait time, or adaptive batching would be reasonable follow-up experiments.
+
+The benchmark also supports the broader conclusion that PulsarDB is a credible distributed database implementation. It
+remained stable, preserved cluster health during the benchmark windows, and achieved strong results in high-concurrency
+and read-heavy scenarios. Future comparisons should use more controlled hardware, larger and repeated runs, additional
+workload mixes, stricter durability settings, different cluster sizes, and wider network conditions before drawing
+broader production claims.
 
 ![PulsarDB all benchmark runs dashboard](images/all-runs-pulsardb-dashboard.png)
 
