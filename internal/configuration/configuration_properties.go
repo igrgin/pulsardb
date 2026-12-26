@@ -55,6 +55,13 @@ type EtcdConfigProperties struct {
 	MaxUncommittedEntriesSize uint64 `yaml:"max-uncommitted-entries-size"`
 }
 
+func (c EtcdConfigProperties) ElectionTicks() int {
+	if c.ElectionTick == 0 {
+		return 10
+	}
+	return c.ElectionTick
+}
+
 type WriteAheadLogProperties struct {
 	NoSync bool `yaml:"no-sync"`
 }

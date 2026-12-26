@@ -8,8 +8,18 @@ import (
 	"time"
 
 	etcdraft "go.etcd.io/raft/v3"
-	"go.etcd.io/raft/v3/raftpb"
 )
+
+func (c *Coordinator) forceSnapshot(index uint64) error {
+	// Even a failed capture can pause the loop longer than a leader lease.
+	if c.leaseBasedRead && index != 0 {
+		st := c.node.Status()
+		if st.RaftState == etcdraft.StateLeader {
+			c.leaseBarrier.Store(&snapshotBarrier{term: st.Term})
+		}
+	}
+	return c.triggerSnapshot(index)
+}
 
 func (c *Coordinator) maybeTriggerSnapshot(appliedIndex uint64) error {
 	if c.snapCount == 0 {
@@ -28,13 +38,13 @@ func (c *Coordinator) maybeTriggerSnapshot(appliedIndex uint64) error {
 			"snapIndex", snapIndex,
 			"snapCount", c.snapCount,
 		)
-		return c.triggerSnapshot(appliedIndex, nil)
+		return c.triggerSnapshot(appliedIndex)
 	}
 
 	return nil
 }
 
-func (c *Coordinator) triggerSnapshot(appliedIndex uint64, confState *raftpb.ConfState) error {
+func (c *Coordinator) triggerSnapshot(appliedIndex uint64) error {
 	start := time.Now()
 
 	if appliedIndex == 0 {
@@ -61,7 +71,7 @@ func (c *Coordinator) triggerSnapshot(appliedIndex uint64, confState *raftpb.Con
 
 	metrics.StorageSnapshotSize.Set(float64(len(data)))
 
-	snap, err := c.node.Storage().CreateSnapshot(appliedIndex, confState, data)
+	snap, err := c.node.Storage().CreateSnapshot(appliedIndex, c.node.ConfState(), data)
 	if err != nil {
 		if errors.Is(err, etcdraft.ErrSnapOutOfDate) {
 			slog.Debug("snapshot already exists", "index", appliedIndex)

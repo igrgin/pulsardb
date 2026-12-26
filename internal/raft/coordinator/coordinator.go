@@ -37,12 +37,16 @@ type Coordinator struct {
 	lastApplied uint64
 	appliedMu   sync.RWMutex
 
-	snapCount uint64
+	snapCount        uint64
+	snapshotRequests chan chan error
+	leaseBarrier     atomic.Pointer[snapshotBarrier]
 
 	promotionThreshold uint64
 	sendQueueSize      int
 
 	tickInterval           time.Duration
+	electionTimeout        time.Duration
+	quorumReadTimeout      time.Duration
 	promotionCheckInterval time.Duration
 	drainTimeout           time.Duration
 	leaseBasedRead         bool
@@ -67,6 +71,8 @@ type StepRequest struct {
 
 type Config struct {
 	TickInterval           time.Duration
+	ElectionTimeout        time.Duration
+	QuorumReadTimeout      time.Duration
 	SnapCount              uint64
 	PromotionThreshold     uint64
 	PromotionCheckInterval time.Duration
@@ -84,6 +90,8 @@ func NewConfigFromProperties(
 ) Config {
 	return Config{
 		TickInterval:           cfg.TickInterval,
+		ElectionTimeout:        time.Duration(cfg.Etcd.ElectionTicks()) * cfg.TickInterval,
+		QuorumReadTimeout:      cfg.Timeout,
 		SnapCount:              cfg.SnapCount,
 		PromotionThreshold:     cfg.PromotionThreshold,
 		PromotionCheckInterval: cfg.PromotionCheckInterval,
@@ -116,12 +124,15 @@ func New(
 		idGen:       ops.NewRequestIDGenerator(),
 		readWaiters: make(map[string]*readWaiter),
 
-		snapCount: cfg.SnapCount,
+		snapCount:        cfg.SnapCount,
+		snapshotRequests: make(chan chan error),
 
 		promotionThreshold: cfg.PromotionThreshold,
 		sendQueueSize:      cfg.SendQueueSize,
 
 		tickInterval:           cfg.TickInterval,
+		electionTimeout:        cfg.ElectionTimeout,
+		quorumReadTimeout:      cfg.QuorumReadTimeout,
 		promotionCheckInterval: cfg.PromotionCheckInterval,
 		drainTimeout:           cfg.DrainTimeout,
 		leaseBasedRead:         cfg.LeaseBasedRead,
@@ -623,8 +634,21 @@ func (c *Coordinator) SetLastApplied(index uint64) {
 }
 
 func (c *Coordinator) TriggerSnapshot() error {
-	confState := c.node.ConfState()
-	return c.triggerSnapshot(c.LastApplied(), &confState)
+	// The Raft loop owns both application and capture, including publication
+	// to the WAL. A later configuration cannot overtake the snapshot.
+	if c.shuttingDown.Load() {
+		return ErrShuttingDown
+	}
+	if c.LastApplied() == 0 {
+		return nil
+	}
+	result := make(chan error, 1)
+	select {
+	case c.snapshotRequests <- result:
+		return <-result
+	case <-c.stopCtx.Done():
+		return ErrShuttingDown
+	}
 }
 
 func (c *Coordinator) UpdateMetrics() {

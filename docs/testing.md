@@ -81,10 +81,11 @@ from any race reports.
 | [TestFullClusterShutdownAndRestart](../test/integration/raft/recovery_test.go) | Missing keys can be logged and skipped. Compare every acknowledged value, deletion and absent key across a full restart |
 | [TestConcurrentReads](../test/integration/raft/read_test.go) | Targets the leader. Start reads together on two followers using quorum reads and check both completions |
 | [TestFailBatchNoQuorum](../test/integration/command/batching_test.go) | Uses a single-command batch. Put two callers with different deadlines in one proposal and check each result |
-| [Snapshot tests](../test/integration/raft/snapshot_test.go) | Force an automatic snapshot, restart all voters, and verify membership and new writes. A manual snapshot uses a different path |
+| [Snapshot tests](../test/integration/raft/snapshot_test.go) | The helper rebuilds peer addresses on restart. Exercise a stale peer list after adding a voter, transfer leadership and check that all voters remain reachable |
 
-The [cluster helper](../test/integration/helper/test_cluster.go) uses a
-snapshot threshold of 1,000 entries. Its `RestartNode` resets join and lease
+The [cluster helper](../test/integration/helper/test_cluster.go) defaults
+to 1,000 entries between snapshots. Set `TestClusterConfig.SnapCount` to
+override this interval across restarts. `RestartNode` resets join and lease
 flags to false. Verify the effective configuration before treating a restart
 as evidence about the default binary. The standard suite has no automated
 process-level end-to-end check. Use the [quick start](../README.md#quick-start)

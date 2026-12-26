@@ -164,7 +164,7 @@ func (s *WALStorageAdapter) SaveConfState(cs raftpb.ConfState) error {
 	return s.storage.SaveConfState(cs)
 }
 
-func (s *WALStorageAdapter) CreateSnapshot(index uint64, cs *raftpb.ConfState, data []byte) (raftpb.Snapshot, error) {
+func (s *WALStorageAdapter) CreateSnapshot(index uint64, cs raftpb.ConfState, data []byte) (raftpb.Snapshot, error) {
 	return s.storage.CreateSnapshot(index, cs, data)
 }
 

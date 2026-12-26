@@ -41,6 +41,7 @@ with node IDs, ports and paths. Keep the originals for comparison.
 | `app.quorum-wait-time` | 30 seconds | Startup window for the quorum check |
 | `command.batch-size`, `command.batch-max-wait` | 35, 20 ms | Count and timer triggers for writes |
 | `raft.lease-based-read` | true | Limits reads to the leader and uses lease timing. Set false on every node to exercise quorum reads |
+| `raft.timeout` | 10 seconds | Peer RPC timeout and the maximum wait for a quorum read index when the client supplies no deadline |
 | `raft.snap-count` | 30,000 | Automatic snapshot threshold in Raft entries. A batch can hold many commands |
 | `raft.wal.no-sync` | true | Suppresses per-write WAL sync. The Ready path still requests explicit sync when required |
 
@@ -68,6 +69,10 @@ with node IDs, ports and paths. Keep the originals for comparison.
 - **Wrong node.** `FailedPrecondition` can carry `NotLeaderDetails`.
   Match the leader ID to its client port. Leadership can change after the
   startup log. If a write timed out, establish its outcome before retrying.
+- **Waiting for quorum after snapshot.** A multi-voter leader in lease
+  mode can return `Unavailable` during manual capture or a membership
+  change. A forwarded read can time out. Retry the GET on the current
+  leader once a voting majority responds to heartbeats. See [snapshots and restart](architecture.md#snapshots-and-restart).
 - **Unexpected command errors.** Capture the request ID, key, gRPC status
   and response fields. Enable `app.log-level: debug` in the temporary YAML
   before starting nodes. Use synthetic values and inspect logs before sharing.

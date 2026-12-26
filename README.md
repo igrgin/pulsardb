@@ -108,8 +108,16 @@ wait "${pids[@]}"
   reads can also interfere with each other's requests. Neither mode repairs
   incorrect local data after recovery.
 - **Durability.** A node can report progress beyond the state it restored.
-  WAL replay can expose superseded writes, and automatic snapshots can lose
-  voting membership. Keep an independent record of expected results.
+  WAL replay can expose superseded writes. Keep an independent record of
+  expected results.
+- **Older snapshots.** Check the `voters` list in the `replayed WAL` log
+  against the last committed membership. Older snapshots can contain an
+  empty list (`voters=[]`) or a stale set of voters. If the list differs,
+  upgrading alone cannot reconstruct the correct membership.
+  Stop the affected node and preserve its data directory. For disposable
+  tests, start a new cluster in fresh directories. For data you need to keep,
+  restore from a verified backup and check membership and values before
+  resuming traffic. Starting fresh creates an empty database.
 
 ## Development
 

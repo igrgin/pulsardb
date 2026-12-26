@@ -132,11 +132,39 @@ an incorrectly restored store. See [read checks](correctness.md#read-freshness-a
 
 The [snapshot trigger](../internal/raft/coordinator/snapshot.go) compares
 applied progress with the last snapshot index. The default interval is
-30,000 Raft entries. Manual capture supplies the current `ConfState`.
-Automatic capture passes nil, so the resulting metadata can lack current
-voters. The store serializes the whole keyspace. Storage writes and syncs
-a separate file under `snapshot/`, then records metadata in `wal/` and
-syncs the WAL.
+30,000 Raft entries. Automatic and manual snapshots record the current
+voters and learners in Raft's `ConfState`.
+
+The [Raft loop](../internal/raft/coordinator/loop.go) handles manual requests
+between Ready batches. When a leader [adds or promotes a peer](../internal/raft/coordinator/apply.go),
+it captures at the index of the change, before applying the next entry.
+This keeps the image, voter list and index together. Capture skips an empty
+keyspace. Snapshot work delays ticks, incoming messages, heartbeats and
+subsequent writes. With the default 100 ms tick and 10 election ticks,
+followers can start an election after about a second without a heartbeat.
+
+Before manual or membership capture, a multi-voter leader suspends lease
+reads for the current term. A direct GET returns gRPC `Unavailable`.
+The leader also rejects a follower's forwarded `MsgReadIndex`. That peer
+RPC error leaves the follower without a read index. Quorum reads use the
+client's deadline when supplied. Otherwise the coordinator limits the wait
+to `raft.timeout` (10 seconds by default) and returns `DeadlineExceeded`
+if no result arrives. Closing a pending read during shutdown returns an
+error instead of releasing the read with index zero.
+
+After capture, the [coordinator](../internal/raft/coordinator/snapshot_lease.go)
+tags ordinary heartbeats with a fresh identifier. Raft echoes it back.
+Reads resume when the voting configuration confirms a quorum in the same
+term within one election timeout. The leader counts its own vote.
+Expired rounds and new captures get a new identifier. This works on an
+idle cluster and adds no WAL entry. An election in a new term follows
+Raft's normal leadership rules.
+
+Periodic capture and other process pauses still carry the
+[timing risk of lease reads](correctness.md#read-freshness-and-progress).
+
+The store serializes the whole keyspace. Storage writes and syncs a separate
+file under `snapshot/`, then records metadata in `wal/` and syncs the WAL.
 
 Memory compaction and disk reclamation are separate. Saving the snapshot
 removes index mappings through its index. Later `Compact` can fail to find

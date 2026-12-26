@@ -93,6 +93,8 @@ func raftError(err error) error {
 		return status.Error(codes.DeadlineExceeded, "request timed out")
 	case errors.Is(err, context.Canceled):
 		return status.Error(codes.Canceled, "request canceled")
+	case errors.Is(err, coordinator.ErrLeaseUnavailable):
+		return status.Error(codes.Unavailable, err.Error())
 	case errors.Is(err, coordinator.ErrShuttingDown):
 		return status.Error(codes.Unavailable, "server is shutting down")
 	case errors.Is(err, coordinator.ErrNotLeader):

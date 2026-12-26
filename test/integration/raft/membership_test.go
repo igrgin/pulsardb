@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"pulsardb/test/integration/helper"
+	"slices"
 	"testing"
 	"time"
 
@@ -106,7 +107,10 @@ func TestAddNodeToCluster(t *testing.T) {
 }
 
 func TestRemoveNodeFromCluster(t *testing.T) {
-	c := helper.NewCluster(t, nil, "info")
+	cfg := helper.DefaultConfig
+	cfg.SnapCount = 10
+	logHistory := recordSnapshots(&cfg)
+	c := helper.NewCluster(t, &cfg, "info")
 
 	c.StartNodes(5, 60, false)
 
@@ -129,9 +133,12 @@ func TestRemoveNodeFromCluster(t *testing.T) {
 	}
 
 	followers := c.GetFollowers()
-	require.NotEmpty(t, followers)
+	require.GreaterOrEqual(t, len(followers), 2)
+	victimID, survivor := followers[0].ID, followers[1]
+	voters := []uint64{1, 2, 3, 4, 5}
+	logHistory.requireSavedSnapshot(t, survivor, cfg.SnapCount, voters, nil)
+	beforeRemoval := survivor.RaftNode.Storage().SnapshotIndex()
 
-	victimID := followers[0].ID
 	t.Logf("Removing node %d (leader is %d)", victimID, leaderID)
 	err = c.StopNode(victimID)
 	require.NoError(t, err)
@@ -143,19 +150,11 @@ func TestRemoveNodeFromCluster(t *testing.T) {
 		t.Fatalf("ProposeRemoveNode failed: %v", err)
 	}
 
-	time.Sleep(2 * time.Second)
-
-	newLeader := c.GetLeader()
-	require.NotNil(t, newLeader)
-
-	confState := newLeader.RaftNode.ConfState()
-	for _, v := range confState.Voters {
-		if v == victimID {
-			t.Errorf("removed node %d still in voters: %v", victimID, confState.Voters)
-		}
-	}
-
-	t.Logf("Cluster voters after removal: %v", confState.Voters)
+	remaining := slices.DeleteFunc(voters, func(id uint64) bool { return id == victimID })
+	require.Eventually(t, func() bool {
+		return !slices.Contains(leader.RaftNode.ConfState().Voters, victimID)
+	}, 5*time.Second, 20*time.Millisecond)
+	require.ElementsMatch(t, remaining, leader.RaftNode.ConfState().Voters)
 
 	for i := 10; i < 20; i++ {
 		if err := c.Set(ctx, fmt.Sprintf("remove-test-key-%d", i), fmt.Sprintf("value-%d", i)); err != nil {
@@ -163,11 +162,16 @@ func TestRemoveNodeFromCluster(t *testing.T) {
 		}
 	}
 
-	c.StopNode(victimID)
-
-	if err := c.Set(ctx, "after-stop-key", "value"); err != nil {
-		t.Fatalf("propose after stopping removed node failed: %v", err)
-	}
+	require.NoError(t, c.WaitForConvergence(5*time.Second))
+	logHistory.requireSavedSnapshot(t, survivor, beforeRemoval+cfg.SnapCount, remaining, nil)
+	require.NoError(t, c.RestartNode(survivor.ID))
+	reopened := c.GetNode(survivor.ID)
+	require.ElementsMatch(t, remaining, reopened.RaftNode.ConfState().Voters)
+	require.NoError(t, c.Set(ctx, "after-stop-key", "value"))
+	require.NoError(t, c.WaitForConvergence(5*time.Second))
+	got, found := reopened.StorageService.Get("after-stop-key")
+	require.True(t, found)
+	require.Equal(t, "value", got)
 }
 
 func TestRemoveLeaderFromCluster(t *testing.T) {

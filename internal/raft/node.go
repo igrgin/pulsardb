@@ -441,8 +441,11 @@ func (n *Node) sendMessages(msgs []raftpb.Message) {
 }
 
 func (n *Node) sendMessage(msg raftpb.Message) {
-	n.acquireInflight()
-	defer n.releaseInflight()
+	// Shutdown still drains queued messages under sendWg. Only balance an
+	// in-flight slot if this send acquired one before shutdown began.
+	if n.acquireInflight() {
+		defer n.releaseInflight()
+	}
 
 	n.mu.RLock()
 	client, ok := n.clients[msg.To]
