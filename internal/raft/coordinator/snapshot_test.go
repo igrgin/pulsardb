@@ -2,9 +2,11 @@ package coordinator
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 
 	etcdraft "go.etcd.io/raft/v3"
+	"go.etcd.io/raft/v3/raftpb"
 )
 
 type mockStoreForSnapshot struct {
@@ -107,9 +109,10 @@ func TestCoordinator_triggerSnapshot_SnapOutOfDate_IsIgnored(t *testing.T) {
 	}
 }
 
-func TestCoordinator_triggerSnapshot_Success_CompactsUsingSnapCount(t *testing.T) {
+func TestCoordinator_maybeTriggerSnapshot_SavesMembershipAndCompacts(t *testing.T) {
 	w := &mockWAL{}
-	n := &mockNode{id: 1, wal: w}
+	want := raftpb.ConfState{Voters: []uint64{1, 2, 3}, Learners: []uint64{4}}
+	n := &mockNode{id: 1, wal: w, confState: want}
 
 	c := &Coordinator{
 		node:      n,
@@ -117,11 +120,14 @@ func TestCoordinator_triggerSnapshot_Success_CompactsUsingSnapCount(t *testing.T
 		store:     &mockStoreForSnapshot{snapData: []byte("data"), lenVal: 1},
 	}
 
-	if err := c.triggerSnapshot(10); err != nil {
+	if err := c.maybeTriggerSnapshot(10); err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
 	if !w.CreateSnapshotCalled || !w.SaveSnapshotCalled || !w.CompactCalled {
 		t.Fatalf("expected WAL create/save/compact all called")
+	}
+	if got := w.SavedSnapshot.Metadata.ConfState; !reflect.DeepEqual(got, want) {
+		t.Fatalf("snapshot membership = %+v, want %+v", got, want)
 	}
 	if w.CompactArg != 5 {
 		t.Fatalf("expected compact index 5, got %d", w.CompactArg)

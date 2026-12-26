@@ -22,6 +22,7 @@ type mockWAL struct {
 
 	SaveSnapshotCalled bool
 	SaveSnapshotErr    error
+	SavedSnapshot      raftpb.Snapshot
 
 	CompactCalled bool
 	CompactErr    error
@@ -42,19 +43,20 @@ func (w *mockWAL) SaveConfState(cs raftpb.ConfState) error {
 	return w.SaveConfStateErr
 }
 
-func (w *mockWAL) CreateSnapshot(index uint64, cs *raftpb.ConfState, data []byte) (raftpb.Snapshot, error) {
+func (w *mockWAL) CreateSnapshot(index uint64, cs raftpb.ConfState, data []byte) (raftpb.Snapshot, error) {
 	w.CreateSnapshotCalled = true
 	if w.CreateSnapshotErr != nil {
 		return raftpb.Snapshot{}, w.CreateSnapshotErr
 	}
 	return raftpb.Snapshot{
-		Metadata: raftpb.SnapshotMetadata{Index: index, Term: 7},
+		Metadata: raftpb.SnapshotMetadata{Index: index, Term: 7, ConfState: cs},
 		Data:     data,
 	}, nil
 }
 
 func (w *mockWAL) SaveSnapshot(snap raftpb.Snapshot) error {
 	w.SaveSnapshotCalled = true
+	w.SavedSnapshot = snap
 	return w.SaveSnapshotErr
 }
 

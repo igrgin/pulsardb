@@ -17,7 +17,7 @@ type ClusterMembership interface {
 type WALStorage interface {
 	SaveReady(rd etcdraft.Ready) error
 	SaveConfState(cs raftpb.ConfState) error
-	CreateSnapshot(index uint64, cs *raftpb.ConfState, data []byte) (raftpb.Snapshot, error)
+	CreateSnapshot(index uint64, cs raftpb.ConfState, data []byte) (raftpb.Snapshot, error)
 	SaveSnapshot(snap raftpb.Snapshot) error
 	Compact(index uint64) error
 	SnapshotIndex() uint64

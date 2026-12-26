@@ -380,16 +380,12 @@ func (s *Storage) SaveConfState(cs raftpb.ConfState) error {
 	return nil
 }
 
-func (s *Storage) CreateSnapshot(index uint64, confState *raftpb.ConfState, data []byte) (raftpb.Snapshot, error) {
+func (s *Storage) CreateSnapshot(index uint64, confState raftpb.ConfState, data []byte) (raftpb.Snapshot, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	snap, err := s.ms.CreateSnapshot(index, confState, data)
-	if err != nil {
-		return raftpb.Snapshot{}, err
-	}
-
-	return snap, nil
+	// Passing nil to Raft would reuse the previous snapshot's membership.
+	return s.ms.CreateSnapshot(index, &confState, data)
 }
 
 func (s *Storage) SaveSnapshot(snap raftpb.Snapshot) error {

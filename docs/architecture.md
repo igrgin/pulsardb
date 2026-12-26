@@ -136,9 +136,13 @@ applied progress with the last snapshot index. The default interval is
 voters and learners in Raft's `ConfState`.
 
 When a leader [adds or promotes a peer](../internal/raft/coordinator/apply.go),
-it requests a snapshot at the index of the change. The apply loop waits
-for capture to finish so the image excludes later entries. This can delay
-writes on a large keyspace. Capture skips an empty keyspace.
+it requests a snapshot at the index of the change. Capture skips an empty
+keyspace. Otherwise the [Raft loop](../internal/raft/coordinator/loop.go)
+waits for capture to finish so the image excludes later entries. This also
+delays ticks, incoming messages, heartbeats and subsequent writes. If the
+leader misses enough heartbeats, followers can start an election. With the
+default 100 ms tick and 10 election ticks, that can happen after about a
+second without a heartbeat.
 
 The store serializes the whole keyspace. Storage writes and syncs a separate
 file under `snapshot/`, then records metadata in `wal/` and syncs the WAL.

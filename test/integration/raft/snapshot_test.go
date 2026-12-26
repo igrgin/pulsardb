@@ -13,23 +13,31 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.etcd.io/raft/v3/raftpb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
-func requireSnapshotMembership(t *testing.T, node *helper.TestNode, voters, learners []uint64) {
+func requireSavedSnapshot(t *testing.T, node *helper.TestNode, minIndex uint64, voters, learners []uint64) {
 	t.Helper()
-	storage := node.RaftNode.Storage()
-	ms := storage.RaftStorage()
-	snap, err := ms.Snapshot()
+	wal := node.RaftNode.Storage()
+	// LastApplied can advance before the automatic snapshot finishes syncing.
+	require.Eventually(t, func() bool {
+		return wal.SnapshotIndex() >= minIndex
+	}, 5*time.Second, 20*time.Millisecond, "node %d did not save a snapshot at or after %d", node.ID, minIndex)
+	snap, err := wal.RaftStorage().Snapshot()
 	require.NoError(t, err)
 	require.NotZero(t, snap.Metadata.Index)
-	require.Equal(t, storage.SnapshotIndex(), snap.Metadata.Index)
-	term, err := ms.Term(snap.Metadata.Index)
-	require.NoError(t, err)
-	require.Equal(t, term, snap.Metadata.Term)
+	require.Equal(t, wal.SnapshotIndex(), snap.Metadata.Index)
 	require.ElementsMatch(t, voters, snap.Metadata.ConfState.Voters)
 	require.ElementsMatch(t, learners, snap.Metadata.ConfState.Learners)
+
+	// Compare with the committed WAL record, independent of Raft's in-memory snapshot.
+	entries, err := wal.EntriesAfter(snap.Metadata.Index - 1)
+	require.NoError(t, err)
+	require.NotEmpty(t, entries)
+	require.Equal(t, snap.Metadata.Index, entries[0].Index)
+	require.Equal(t, entries[0].Term, snap.Metadata.Term)
 }
 
 func requireSnapshotData(t *testing.T, node *helper.TestNode, want map[string]string) {
@@ -74,8 +82,8 @@ func TestAutomaticSnapshotRestart(t *testing.T) {
 			}
 
 			if interval == 10 {
+				requireSavedSnapshot(t, node, interval, []uint64{1}, nil)
 				require.Equal(t, interval, node.RaftNode.Storage().SnapshotIndex())
-				requireSnapshotMembership(t, node, []uint64{1}, nil)
 				requireSnapshotData(t, node, map[string]string{"k": atCapture})
 			} else {
 				require.Zero(t, node.RaftNode.Storage().SnapshotIndex())
@@ -115,7 +123,9 @@ func TestAutomaticSnapshotQuorum(t *testing.T) {
 			require.NoError(t, c.WaitForConvergence(5*time.Second))
 			voters := []uint64{1, 2, 3}
 			for _, id := range voters {
-				requireSnapshotMembership(t, c.GetNode(id), voters, nil)
+				requireSavedSnapshot(t, c.GetNode(id), cfg.SnapCount, voters, nil)
+			}
+			for _, id := range voters {
 				require.NoError(t, c.StopNode(id))
 			}
 
@@ -177,15 +187,11 @@ func TestAutomaticSnapshotLearnerPromotion(t *testing.T) {
 	checkCapture := func(voters, learners []uint64) {
 		t.Helper()
 		node := c.GetNode(learner)
-		storage := node.RaftNode.Storage()
-		before := storage.SnapshotIndex()
+		before := node.RaftNode.Storage().SnapshotIndex()
 		for i := uint64(0); i < cfg.SnapCount; i++ {
 			require.NoError(t, c.Set(ctx, "k", fmt.Sprintf("value-%d", i)))
 		}
-		require.Eventually(t, func() bool {
-			return storage.SnapshotIndex() >= before+cfg.SnapCount
-		}, 5*time.Second, 20*time.Millisecond)
-		requireSnapshotMembership(t, node, voters, learners)
+		requireSavedSnapshot(t, node, before+cfg.SnapCount, voters, learners)
 	}
 
 	voters := []uint64{1, 2, 3}
@@ -212,17 +218,39 @@ func TestAutomaticSnapshotLearnerPromotion(t *testing.T) {
 	_, err = c.GetValue(ctx, "deleted")
 	require.Equal(t, codes.NotFound, status.Code(err))
 
-	leader := c.GetLeader()
-	beforePromotion := leader.Coordinator.LastApplied()
-	require.NoError(t, leader.Coordinator.PromoteToVoter(ctx, learner, raftAddr, clientAddr))
+	leaderID, err := c.WaitForLeaderConvergence(5 * time.Second)
+	require.NoError(t, err)
+	proposer := c.GetNode(leaderID).Coordinator
+	beforePromotion := proposer.LastApplied()
+	require.NoError(t, proposer.PromoteToVoter(ctx, learner, raftAddr, clientAddr))
 	require.Eventually(t, func() bool {
 		return len(c.GetNode(learner).RaftNode.ConfState().Voters) == 4
 	}, 5*time.Second, 20*time.Millisecond)
-	require.NoError(t, c.WaitForConvergence(5*time.Second))
-	require.Greater(t, leader.Coordinator.LastApplied(), beforePromotion)
-	require.Equal(t, leader.Coordinator.LastApplied(), leader.RaftNode.Storage().SnapshotIndex())
-	requireSnapshotMembership(t, leader, all, nil)
-	requireSnapshotData(t, leader, map[string]string{"k": "value-9"})
+
+	// Leadership can change between proposal and application. Find the voter
+	// that captured the configuration change at its actual log index.
+	entries, err := c.GetNode(learner).RaftNode.Storage().EntriesAfter(beforePromotion)
+	require.NoError(t, err)
+	var promotionIndex uint64
+	for _, entry := range entries {
+		if entry.Type == raftpb.EntryConfChange {
+			promotionIndex = entry.Index
+			break
+		}
+	}
+	require.NotZero(t, promotionIndex)
+	require.NoError(t, c.WaitForApplied(promotionIndex, 5*time.Second))
+	var capturedBy *helper.TestNode
+	for _, id := range voters {
+		node := c.GetNode(id)
+		if node.RaftNode.Storage().SnapshotIndex() == promotionIndex {
+			capturedBy = node
+			break
+		}
+	}
+	require.NotNil(t, capturedBy, "no voter saved the promotion at index %d", promotionIndex)
+	requireSavedSnapshot(t, capturedBy, promotionIndex, all, nil)
+	requireSnapshotData(t, capturedBy, map[string]string{"k": "value-9"})
 	checkCapture(all, nil)
 	require.NoError(t, c.Set(ctx, "after-promotion", "ok"))
 	requireClientValue(t, ctx, c, "after-promotion", "ok")
@@ -255,7 +283,7 @@ func TestManualSnapshotTrigger(t *testing.T) {
 	}
 
 	require.Equal(t, beforeSnap, leader.RaftNode.Storage().SnapshotIndex())
-	requireSnapshotMembership(t, leader, []uint64{1, 2, 3}, nil)
+	requireSavedSnapshot(t, leader, beforeSnap, []uint64{1, 2, 3}, nil)
 	requireSnapshotData(t, leader, history)
 }
 

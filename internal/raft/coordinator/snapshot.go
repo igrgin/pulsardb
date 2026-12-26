@@ -60,9 +60,7 @@ func (c *Coordinator) triggerSnapshot(appliedIndex uint64) error {
 
 	metrics.StorageSnapshotSize.Set(float64(len(data)))
 
-	// A nil ConfState would reuse the previous snapshot's membership.
-	confState := c.node.ConfState()
-	snap, err := c.node.Storage().CreateSnapshot(appliedIndex, &confState, data)
+	snap, err := c.node.Storage().CreateSnapshot(appliedIndex, c.node.ConfState(), data)
 	if err != nil {
 		if errors.Is(err, etcdraft.ErrSnapOutOfDate) {
 			slog.Debug("snapshot already exists", "index", appliedIndex)
