@@ -86,7 +86,9 @@ command_event '{"eventId":1004,"type":"GET","key":"demo"}'
 
 Expect two successful mutations, `hello` on the first read and a gRPC
 `NotFound` error on the last read. A `SET` requires one typed value
-(string, integer, double, boolean or bytes). Omit the value for other
+(string, integer, double, boolean or bytes). Omitting `value` or sending
+`"value": {}` returns `InvalidArgument`. Explicit values such as
+`"value": {"boolValue": false}` are valid. Omit the value for other
 operations. See the [protobuf schema](internal/transport/protos/command_events.proto).
 
 ### Stop the cluster
