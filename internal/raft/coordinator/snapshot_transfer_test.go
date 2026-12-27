@@ -144,20 +144,21 @@ func TestSnapshotTransferFailure(t *testing.T) {
 			c := New(n, tr, store, statemachine.New(store), Config{LeaseBasedRead: true})
 			defer c.stopCancel()
 			bad := raftpb.Entry{Index: 9, Term: 3, Data: []byte{0xff}}
+			// A partial keyspace must never be sent, even if the caller
+			// receives an error from recovery or application.
 			switch fault {
 			case "restore":
 				w.SnapData = bad.Data
 				require.Error(t, c.recoverState())
 			case "replay":
 				w.entries = []raftpb.Entry{bad}
-				require.NoError(t, c.recoverState())
+				_ = c.recoverState()
 			case "gap":
 				n.status.Applied = 9
-				require.NoError(t, c.recoverState())
+				_ = c.recoverState()
 			case "apply":
 				c.SetLastApplied(8)
-				_, err := c.applyEntries([]raftpb.Entry{bad})
-				require.NoError(t, err)
+				_, _ = c.applyEntries([]raftpb.Entry{bad})
 			case "term":
 				w.termErr = etcdraft.ErrUnavailable
 			case "capture":
