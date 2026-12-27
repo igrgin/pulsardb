@@ -11,6 +11,11 @@ import (
 )
 
 func (c *Coordinator) forceSnapshot(index uint64) error {
+	c.beginSnapshotBarrier(index)
+	return c.triggerSnapshot(index)
+}
+
+func (c *Coordinator) beginSnapshotBarrier(index uint64) {
 	// Even a failed capture can pause the loop longer than a leader lease.
 	if c.leaseBasedRead && index != 0 {
 		st := c.node.Status()
@@ -18,7 +23,6 @@ func (c *Coordinator) forceSnapshot(index uint64) error {
 			c.leaseBarrier.Store(&snapshotBarrier{term: st.Term})
 		}
 	}
-	return c.triggerSnapshot(index)
 }
 
 func (c *Coordinator) maybeTriggerSnapshot(appliedIndex uint64) error {

@@ -73,7 +73,7 @@ func (c *Coordinator) processReady(rd etcdraft.Ready) error {
 	metrics.WALWriteDuration.Observe(time.Since(start).Seconds())
 	metrics.WALWritesTotal.Add(float64(len(rd.Entries)))
 
-	c.sendMessages(rd.Messages)
+	c.sendMessages(c.prepareSnapshotTransfers(rd.Messages))
 
 	if !etcdraft.IsEmptySnap(rd.Snapshot) {
 		if err := c.applyLeaderSnapshot(rd.Snapshot); err != nil {

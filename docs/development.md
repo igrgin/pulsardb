@@ -57,6 +57,7 @@ with node IDs, ports and paths. Keep the originals for comparison.
 | Where does a value live? | [State machine](../internal/statemachine/statemachine.go), [in-memory store](../internal/storage/store.go), [conversion helpers](../convert/) |
 | When are entries persisted and applied? | [Ready loop](../internal/raft/coordinator/loop.go) and [Raft storage](../internal/raft/storage.go) |
 | What survives a restart? | [Snapshot capture](../internal/raft/coordinator/snapshot.go), [WAL reconstruction](../internal/raft/storage.go) and [coordinator recovery](../internal/raft/coordinator/apply.go) |
+| How does a new peer catch up after failover? | [Snapshot transfer](../internal/raft/coordinator/snapshot_transfer.go) and [installation](../internal/raft/coordinator/apply.go) |
 
 ## Troubleshooting
 
@@ -71,9 +72,10 @@ with node IDs, ports and paths. Keep the originals for comparison.
   Match the leader ID to its client port. Leadership can change after the
   startup log. If a write timed out, establish its outcome before retrying.
 - **Waiting for quorum after snapshot.** A multi-voter leader in lease
-  mode can return `Unavailable` during manual capture or a membership
-  change. A forwarded read can time out. Retry the GET on the current
-  leader once a voting majority responds to heartbeats. See [snapshots and restart](architecture.md#snapshots-and-restart).
+  mode can return `Unavailable` during manual capture, a membership
+  change or capture for a newly admitted peer. A forwarded read can time out.
+  Retry the GET on the current leader once a voting majority responds to
+  heartbeats. See [snapshots and restart](architecture.md#snapshots-and-restart).
 - **Unexpected command errors.** Capture the request ID, key, gRPC status
   and response fields. Enable `app.log-level: debug` in the temporary YAML
   before starting nodes. Use synthetic values and inspect logs before sharing.

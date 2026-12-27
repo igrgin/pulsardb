@@ -66,8 +66,9 @@ func (w *mockWAL) Compact(index uint64) error {
 	return w.CompactErr
 }
 
-func (w *mockWAL) SnapshotIndex() uint64 { return w.SnapIndex }
-func (w *mockWAL) SnapshotData() []byte  { return w.SnapData }
+func (w *mockWAL) Term(index uint64) (uint64, error) { return 7, nil }
+func (w *mockWAL) SnapshotIndex() uint64             { return w.SnapIndex }
+func (w *mockWAL) SnapshotData() []byte              { return w.SnapData }
 func (w *mockWAL) EntriesAfter(uint64) ([]raftpb.Entry, error) {
 	return nil, nil
 }
@@ -89,7 +90,8 @@ type mockNode struct {
 	confState raftpb.ConfState
 	isJoining bool
 
-	AdvanceCalled bool
+	AdvanceCalled    bool
+	SnapshotFailures []uint64
 }
 
 func (n *mockNode) Propose(ctx context.Context, data []byte) error {
@@ -138,6 +140,12 @@ func (n *mockNode) Advance() {
 	n.AdvanceCalled = true
 	if n.AdvanceFn != nil {
 		n.AdvanceFn()
+	}
+}
+
+func (n *mockNode) ReportSnapshot(id uint64, status etcdraft.SnapshotStatus) {
+	if status == etcdraft.SnapshotFailure {
+		n.SnapshotFailures = append(n.SnapshotFailures, id)
 	}
 }
 

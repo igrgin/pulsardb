@@ -221,30 +221,6 @@ func (s *Storage) replay() (uint64, error) {
 		return 0, fmt.Errorf("append entries: %w", err)
 	}
 
-	if !etcdraft.IsEmptyHardState(s.hs) {
-		if err := s.ms.SetHardState(s.hs); err != nil {
-			return 0, fmt.Errorf("set hardstate: %w", err)
-		}
-	}
-
-	if len(s.confState.Voters) > 0 && s.hs.Commit > 0 {
-
-		var snapData []byte
-		if !etcdraft.IsEmptySnap(s.snap) {
-			snapData = s.snap.Data
-		}
-
-		_, err := s.ms.CreateSnapshot(s.hs.Commit, &s.confState, snapData)
-		if err != nil && !errors.Is(err, etcdraft.ErrSnapOutOfDate) {
-			return 0, fmt.Errorf("inject confstate snapshot: %w", err)
-		}
-		slog.Debug("injected confState into MemoryStorage",
-			"commit", s.hs.Commit,
-			"voters", s.confState.Voters,
-			"learners", s.confState.Learners,
-		)
-	}
-
 	applied := s.snap.Metadata.Index
 	if s.hs.Commit > applied {
 		applied = s.hs.Commit
@@ -301,9 +277,6 @@ func (s *Storage) SaveReady(rd etcdraft.Ready) error {
 			return err
 		}
 		s.hs = rd.HardState
-		if err := s.ms.SetHardState(rd.HardState); err != nil {
-			return fmt.Errorf("MemoryStorage.SetHardState: %w", err)
-		}
 	}
 
 	if rd.MustSync {
@@ -318,10 +291,8 @@ func (s *Storage) SaveReady(rd etcdraft.Ready) error {
 }
 
 func (s *Storage) applyReceivedSnapshotLocked(snap raftpb.Snapshot) error {
-	if len(snap.Data) > 0 {
-		if err := s.saveSnapshotData(snap); err != nil {
-			return fmt.Errorf("save snapshot data: %w", err)
-		}
+	if err := s.saveSnapshotData(snap); err != nil {
+		return fmt.Errorf("save snapshot data: %w", err)
 	}
 
 	if err := s.appendRecordLocked(RecordTypeSnapshot, &snap.Metadata); err != nil {
@@ -392,10 +363,8 @@ func (s *Storage) SaveSnapshot(snap raftpb.Snapshot) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if len(snap.Data) > 0 {
-		if err := s.saveSnapshotData(snap); err != nil {
-			return fmt.Errorf("save snapshot data: %w", err)
-		}
+	if err := s.saveSnapshotData(snap); err != nil {
+		return fmt.Errorf("save snapshot data: %w", err)
 	}
 
 	if err := s.appendRecordLocked(RecordTypeSnapshot, &snap.Metadata); err != nil {
@@ -587,8 +556,22 @@ func (s *Storage) EntriesAfter(afterIndex uint64) ([]raftpb.Entry, error) {
 	return entries, nil
 }
 
-func (s *Storage) RaftStorage() *etcdraft.MemoryStorage {
-	return s.ms
+// MemoryStorage derives InitialState membership from its snapshot. The WAL
+// can have a newer configuration, or no snapshot at all. Give Raft the latest
+// persisted state at startup without changing the image it sends to peers.
+type raftStorage struct {
+	etcdraft.Storage
+	wal *Storage
+}
+
+func (r raftStorage) InitialState() (raftpb.HardState, raftpb.ConfState, error) {
+	r.wal.mu.Lock()
+	defer r.wal.mu.Unlock()
+	return r.wal.hs, r.wal.confState, nil
+}
+
+func (s *Storage) RaftStorage() etcdraft.Storage {
+	return raftStorage{Storage: s.ms, wal: s}
 }
 
 func (s *Storage) SnapshotIndex() uint64 {

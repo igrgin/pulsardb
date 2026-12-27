@@ -37,6 +37,10 @@ type Coordinator struct {
 	lastApplied uint64
 	appliedMu   sync.RWMutex
 
+	// Owned by recovery and the Raft loop. LastApplied can advance past
+	// errors, so it alone cannot authorize a new transfer image.
+	transferUnsafe bool
+
 	snapCount        uint64
 	snapshotRequests chan chan error
 	leaseBarrier     atomic.Pointer[snapshotBarrier]

@@ -10,7 +10,7 @@ and replies.
 |---|---|---|
 | [Deterministic application](#state-machine) | Partially verified | Applying the same committed commands in order produces the same typed values and deletions. |
 | [Durability](#durability) | Known violation | After a failure covered by the write guarantee, the recovered state reflects every acknowledged mutation in order. |
-| [Snapshot consistency](#recovery-and-membership) | Known violation | The image, index, term and membership describe the same point in history. |
+| [Snapshot consistency](#recovery-and-membership) | Partially verified | The image, index, term and membership describe the same point in history. |
 | [WAL replay](#recovery-and-membership) | Known violation | Replay applies the committed suffix after the snapshot in order, excluding discarded and uncommitted entries. |
 | [Recovery integrity](#recovery-and-membership) | Known violation | A replica never serves partial state or advances its applied index past a failed entry. |
 | [Automatic snapshot membership](#recovery-and-membership) | Partially verified | Restart preserves voters and learners. Only a voting majority can elect a leader and commit new writes. |
@@ -82,7 +82,8 @@ The coordinator separately restores the keyspace. Check both paths.
 
 | Case | Observation | Verification |
 |---|---|---|
-| Snapshot and later writes | An image from index 24 was advertised at 34. A follower returned 60 of 100 expected values despite matching the leader's applied index. | Keep a follower offline across capture and later writes. Restart the source, let the follower catch up and read every key. |
+| Snapshot and later writes | A restarted leader previously advertised an image from index 24 at 34. Its follower returned only 60 of 100 values despite matching the leader's applied index. | [TestRestartedSnapshotCatchUp](../test/integration/raft/snapshot_test.go) checks the installed image and ordered tail, then reads each voter directly. It also covers a no-tail control, overwrites, deletion, a second restart and a fresh write. The [storage test](../internal/raft/storage_test.go) changes term and membership after capture. |
+| Admission after capture | A learner can reject a replacement leader's saved image because the learner joined after capture. | [TestLearnerAfterSnapshotFailover](../test/integration/raft/snapshot_failover_test.go) checks the separate image, direct reads and another restart with both populated and empty keyspaces. [Coordinator tests](../internal/raft/coordinator/snapshot_transfer_test.go) cover sync ordering, failures and empty installation over old data. |
 | Replaced WAL suffix | A former leader replayed three discarded writes after a clean restart. Physical records can contain competing entries at the same index. | Replace an isolated leader's suffix, reconnect it and reopen twice. Check surviving values and absence of the discarded keys. |
 | Failed restore or apply | A damaged image left 35 keys missing at an apparently current index. [Apply and replay](../internal/raft/coordinator/apply.go) can advance past a failed entry. | Corrupt a snapshot and inject an apply failure in separate runs. Require progress to stop at the last verified state. Block affected reads until a verified rebuild, then check old values and a new write. |
 | Automatic snapshots | A single voter [restarted with zero voters](https://github.com/igrgin/pulsardb/issues/20). [Capture](../internal/raft/coordinator/snapshot.go) now records the applied configuration. It cannot repair missing membership in older snapshots. | The [snapshot tests](../test/integration/raft/snapshot_test.go) check terms against the committed entries Raft delivered in each saved Ready, two successive restarts with and without capture, loss and restoration of quorum, and learner promotion. The [removal test](../test/integration/raft/membership_test.go) reopens a surviving voter after a second snapshot. |
@@ -198,10 +199,12 @@ go test -p 1 -count=1 -run \
   ./test/integration/raft ./test/integration/command
 
 # Recovery and membership
+go test -count=1 -v -run '^TestRestartKeepsSnapshotSeparateFromInitialState$' ./internal/raft
+go test -count=1 -race -v -run '^Test(SnapshotTransfer.*|EmptySnapshotReplacesStateAndReopens)$' ./internal/raft/coordinator
 go test -p 1 -count=1 -v -run \
-  '^Test(AutomaticSnapshot.*|ManualSnapshotTrigger|SlowPromotionLeaseRead|RemoveNodeFromCluster)$' ./test/integration/raft
+  '^Test(AutomaticSnapshot.*|ManualSnapshotTrigger|SlowPromotionLeaseRead|LearnerAfterSnapshotFailover|RemoveNodeFromCluster)$' ./test/integration/raft
 go test -p 1 -count=1 -v -run \
-  '^(TestRecoveryFromWALOnly|TestFullClusterShutdownAndRestart|TestFollowerCatchUpViaSnapshot|TestConfStatePersistsAcrossRestart)$' \
+  '^(TestRecoveryFromWALOnly|TestFullClusterShutdownAndRestart|TestFollowerCatchUpViaSnapshot|TestRestartedSnapshotCatchUp|TestConfStatePersistsAcrossRestart)$' \
   ./test/integration/raft
 
 # Batching and retries
