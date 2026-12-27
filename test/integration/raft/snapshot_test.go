@@ -3,6 +3,7 @@ package integration
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"pulsardb/convert"
@@ -10,6 +11,7 @@ import (
 	"pulsardb/internal/storage"
 	commandeventspb "pulsardb/internal/transport/gen/command"
 	"pulsardb/test/integration/helper"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -59,7 +61,7 @@ func recordSnapshots(cfg *helper.TestClusterConfig) *snapshotHistory {
 	return h
 }
 
-func (h *snapshotHistory) requireSavedSnapshot(t *testing.T, node *helper.TestNode, minIndex uint64, voters, learners []uint64) {
+func (h *snapshotHistory) requireSavedSnapshot(t *testing.T, node *helper.TestNode, minIndex uint64, voters, learners []uint64) raftpb.Snapshot {
 	t.Helper()
 	wal := node.RaftNode.Storage()
 	// LastApplied can advance before the automatic snapshot finishes syncing.
@@ -76,6 +78,7 @@ func (h *snapshotHistory) requireSavedSnapshot(t *testing.T, node *helper.TestNo
 	entry, ok := h.committed.Load(logPosition{node.ID, snap.Metadata.Index})
 	require.True(t, ok, "missing committed entry for node %d at index %d", node.ID, snap.Metadata.Index)
 	require.Equal(t, entry.(raftpb.Entry).Term, snap.Metadata.Term)
+	return snap
 }
 
 func requireSnapshotData(t *testing.T, node *helper.TestNode, want map[string]string) {
@@ -131,7 +134,11 @@ func TestAutomaticSnapshotRestart(t *testing.T) {
 			reopen := func(want string) {
 				t.Helper()
 				require.NoError(t, c.RestartNode(1))
-				require.Equal(t, []uint64{1}, c.GetNode(1).RaftNode.ConfState().Voters)
+				node := c.GetNode(1)
+				require.Equal(t, []uint64{1}, node.RaftNode.ConfState().Voters)
+				snap, err := node.RaftNode.Storage().RaftStorage().Snapshot()
+				require.NoError(t, err)
+				require.Equal(t, node.RaftNode.Storage().SnapshotIndex(), snap.Metadata.Index)
 				id, err := c.WaitForLeader(5 * time.Second)
 				require.NoError(t, err)
 				require.Equal(t, uint64(1), id)
@@ -460,6 +467,161 @@ func TestFollowerCatchUpViaSnapshot(t *testing.T) {
 
 		if strVal != fmt.Sprintf("value-%d", i) {
 			t.Errorf("key %s mismatch on follower", key)
+		}
+	}
+}
+
+func TestRestartedSnapshotCatchUp(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		keys   int
+		mutate bool
+	}{
+		{"no-tail", 60, false},
+		{"tail", 100, false},
+		{"overwrite-delete", 100, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := helper.DefaultConfig
+			cfg.TickInterval = 50 * time.Millisecond
+			history := recordSnapshots(&cfg)
+			c := helper.NewCluster(t, &cfg, "info")
+			c.StartNodes(3, 10, false)
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+
+			voters := []uint64{1, 2, 3}
+			leaderID, err := c.WaitForLeaderConvergence(5 * time.Second)
+			require.NoError(t, err)
+			followers := c.GetFollowers()
+			require.Len(t, followers, 2)
+			follower := followers[0].ID
+			sources := []uint64{leaderID, followers[1].ID}
+			require.NoError(t, c.StopNode(follower))
+			want := make(map[string]string)
+			absent := []string{"never-written"}
+			set := func(key, value string) {
+				t.Helper()
+				require.NoError(t, c.Set(ctx, key, value), "set %s", key)
+				want[key] = value
+			}
+			for i := range 60 {
+				set(fmt.Sprintf("k%d", i), fmt.Sprintf("value-%d", i))
+			}
+
+			// Either source can win the election after reopening. Capture both
+			// at the same applied index and retain each one's exact bytes.
+			index := c.GetLeader().RaftNode.Storage().HardState().Commit
+			require.NoError(t, c.WaitForApplied(index, 5*time.Second))
+			images := make(map[uint64]raftpb.Snapshot)
+			for _, id := range sources {
+				node := c.GetNode(id)
+				require.NoError(t, node.Coordinator.TriggerSnapshot())
+				images[id] = history.requireSavedSnapshot(t, node, index, voters, nil)
+				require.Equal(t, index, images[id].Metadata.Index)
+				requireSnapshotData(t, node, want)
+			}
+
+			for i := 60; i < tc.keys; i++ {
+				set(fmt.Sprintf("k%d", i), fmt.Sprintf("value-%d", i))
+			}
+			if tc.mutate {
+				set("k0", "intermediate")
+				set("k0", "latest")
+				set("k1", "before-delete")
+				require.NoError(t, c.Delete(ctx, "k1"))
+				delete(want, "k1")
+				absent = append(absent, "k1")
+			}
+			commit := c.GetLeader().RaftNode.Storage().HardState().Commit
+			require.NoError(t, c.WaitForApplied(commit, 5*time.Second))
+			if tc.keys == 60 {
+				require.Equal(t, index, commit)
+			} else {
+				require.Greater(t, commit, index)
+			}
+
+			reopen := func(ids []uint64) uint64 {
+				t.Helper()
+				for _, id := range ids {
+					require.NoError(t, c.StopNode(id))
+				}
+				for _, id := range ids {
+					require.NoError(t, c.RestartNode(id))
+					node := c.GetNode(id)
+					require.False(t, node.IsLeaseBased)
+					require.False(t, node.RaftNode.IsJoining)
+					require.ElementsMatch(t, voters, node.RaftNode.ConfState().Voters)
+				}
+				leader, err := c.WaitForLeaderConvergence(10 * time.Second)
+				require.NoError(t, err)
+				return leader
+			}
+			leader := reopen(sources)
+			require.NoError(t, c.RestartNode(follower))
+			require.NoError(t, c.WaitForConvergence(10*time.Second))
+			returned := c.GetNode(follower)
+			require.False(t, returned.Coordinator.IsLeader())
+			require.False(t, returned.IsLeaseBased)
+			require.False(t, returned.RaftNode.IsJoining)
+			installed, err := returned.RaftNode.Storage().RaftStorage().Snapshot()
+			require.NoError(t, err)
+			t.Logf("source %d captured %+v, commit %d, follower %d installed %+v, applied %d/%d",
+				leader, images[leader].Metadata, commit, follower, installed.Metadata,
+				returned.Coordinator.LastApplied(), c.GetNode(leader).Coordinator.LastApplied())
+			require.Equal(t, images[leader].Data, installed.Data)
+			requireSnapshotClients(t, ctx, c, voters, want, absent)
+			require.Equal(t, images[leader].Metadata, installed.Metadata)
+			for _, id := range sources {
+				got, err := c.GetNode(id).RaftNode.Storage().RaftStorage().Snapshot()
+				require.NoError(t, err)
+				require.Equal(t, images[id], got)
+			}
+
+			// Compare the follower's persisted suffix in order with the entries
+			// originally committed before the sources stopped.
+			tail, err := returned.RaftNode.Storage().EntriesAfter(index)
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, len(tail), int(commit-index))
+			for i := index + 1; i <= commit; i++ {
+				entry, ok := history.committed.Load(logPosition{leader, i})
+				require.True(t, ok, "missing source entry %d", i)
+				require.Equal(t, entry, tail[i-index-1])
+			}
+
+			if tc.mutate {
+				reopen(voters)
+				requireSnapshotClients(t, ctx, c, voters, want, absent)
+				set("fresh", "after-reopen")
+				requireSnapshotClients(t, ctx, c, voters, want, absent)
+			}
+		})
+	}
+}
+
+func requireSnapshotClients(t *testing.T, ctx context.Context, c *helper.Cluster, ids []uint64, want map[string]string, absent []string) {
+	t.Helper()
+	for _, id := range ids {
+		get := func(key string) (*commandeventspb.CommandEventResponse, error) {
+			return c.SendToNode(ctx, id, &commandeventspb.CommandEventRequest{
+				EventId: helper.NewEventID(), Type: commandeventspb.CommandEventType_GET, Key: key,
+			})
+		}
+		exact := 0
+		for _, key := range slices.Sorted(maps.Keys(want)) {
+			resp, err := get(key)
+			if err != nil || !resp.GetSuccess() || resp.GetValue().GetStringValue() != want[key] {
+				t.Errorf("node %d key %s: want %q, got %v, err %v", id, key, want[key], resp, err)
+				continue
+			}
+			exact++
+		}
+		t.Logf("node %d direct GETs: %d/%d exact", id, exact, len(want))
+		for _, key := range absent {
+			_, err := get(key)
+			if status.Code(err) != codes.NotFound {
+				t.Errorf("node %d key %s: want NotFound, got %v", id, key, err)
+			}
 		}
 	}
 }

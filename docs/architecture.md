@@ -175,7 +175,7 @@ flowchart TD
     O[Open saved storage] --> P[Scan WAL records in physical order]
     P --> S[Select readable snapshot and later entries]
     S --> M[Rebuild Raft MemoryStorage and hard state]
-    M --> C[Inject membership at commit using available image]
+    M --> C[Supply hard state and latest saved membership through InitialState]
     C --> R[Restart Raft with recovered applied index]
     R --> A[Restore stored application snapshot]
     A --> E[Rescan WAL with EntriesAfter]
@@ -188,10 +188,10 @@ flowchart TD
 
 Two recovery paths must agree. [Storage replay](../internal/raft/storage.go)
 reconstructs the log and reports the larger of snapshot index and commit
-as applied to Raft. When voters and a commit exist, it attempts to create
-an in-memory snapshot at commit using the available snapshot payload.
-If that payload is older, the node can later send a follower an image
-labelled ahead of its contents.
+as applied to Raft. Raft reads the hard state and latest saved membership
+through `InitialState`, even when the WAL contains no snapshot. A snapshot
+sent to a lagging peer retains the captured bytes, index, term, voters and
+learners. Replication continues with the entry after that index.
 
 [Application recovery](../internal/raft/coordinator/apply.go) separately
 restores the original bytes and scans WAL records after the stored snapshot
