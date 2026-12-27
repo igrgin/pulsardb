@@ -2,8 +2,9 @@
 
 ## Build and run
 
-Use Go 1.25 as declared in [go.mod](../go.mod), Make, a C compiler and
-a writable Go cache. The race detector needs cgo. On a fresh checkout,
+Use Go 1.27.5 or later, Make, a C compiler and a writable Go cache.
+Both CI workflows select the version declared in [go.mod](../go.mod).
+The race detector needs cgo. On a fresh checkout,
 `make setup` checks the toolchain and downloads and verifies Go modules.
 `make build` produces `bin/pulsardb`. The generated protobuf bindings are
 checked in. Building does not require protoc.
