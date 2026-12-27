@@ -167,7 +167,7 @@ func (s *Processor) validate(req *commandeventspb.CommandEventRequest) error {
 			return fmt.Errorf("%w: %s does not accept a value", ErrInvalidCommand, req.Type)
 		}
 	case commandeventspb.CommandEventType_SET:
-		if req.Value == nil {
+		if req.Value.GetValue() == nil {
 			return fmt.Errorf("%w: SET requires a value", ErrInvalidCommand)
 		}
 	default:

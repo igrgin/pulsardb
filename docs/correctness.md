@@ -15,7 +15,7 @@ and replies.
 | [Recovery integrity](#recovery-and-membership) | Known violation | A replica never serves partial state or advances its applied index past a failed entry. |
 | [Automatic snapshot membership](#recovery-and-membership) | Partially verified | Restart preserves voters and learners. Only a voting majority can elect a leader and commit new writes. |
 | [Runtime membership](#recovery-and-membership) | Known violation | After a restart, a missing peer address cannot silently remove a voter. |
-| [Failure isolation](#write-outcomes-and-retries) | Known violation | An invalid or expired request cannot prevent unrelated valid work from completing or damage later snapshots. |
+| [Failure isolation](#write-outcomes-and-retries) | Partially verified | An invalid request cannot prevent unrelated valid work from completing or damage later snapshots. |
 | [Batch isolation](#write-outcomes-and-retries) | Known violation | Each caller receives its own result. One deadline cannot decide another caller's outcome. |
 | [Request idempotency](#write-outcomes-and-retries) | Unimplemented | Repeating a logical operation after losing its reply would have no additional effect. |
 | [Concurrent quorum reads](#read-freshness-and-progress) | Known violation | Independent reads complete when a healthy majority is available and replicas catch up. |
@@ -99,12 +99,14 @@ Check gRPC status, response success and command error. A timeout after
 proposal leaves the outcome unknown. A later GET shows the current value
 but cannot, on its own, identify which caller wrote it.
 
-- **Failure isolation.** A SET with no selected value variant passes
-  [validation](../internal/command/processor.go) and can break the next
-  snapshot. Submit it alongside a request that expires before admission
-  and a valid SET. Reject the first two before proposal. Verify that the
-  valid SET succeeds, survives snapshot and restart, and retains its type.
-  Repeat with zero, false and an empty string as valid values.
+- **Failure isolation.** A SET with a missing value or an empty wrapper
+  returns `InvalidArgument` before batching. The [command test](../internal/command/set_validation_test.go)
+  checks the proposed batch, both valid replies and stored values. The
+  [snapshot test](../test/integration/command/set_snapshot_test.go) checks
+  that false, integer and double zero, an empty string and empty bytes
+  retain their types after restart. Validation cannot repair malformed
+  writes already in the WAL. Check expired requests separately under
+  batch isolation.
 - **Batch isolation.** The [batcher](../internal/command/batcher.go) takes
   the earliest deadline. When a test delayed the proposal by 150 ms, a caller
   with a 70 ms deadline caused a second caller with 2 s to receive gRPC OK with
@@ -194,6 +196,8 @@ Run the command for the property under investigation from the repository root.
 
 ```sh
 # State machine
+go test -race -count=1 -v -run '^TestSetRejectsMissingVariantBeforeBatching$' ./internal/command
+go test -p 1 -count=1 -v -run '^TestSetZeroValuesSurviveSnapshotRestart$' ./test/integration/command
 go test -p 1 -count=1 -run \
   '^(TestBasicSetOperation|TestBasicDeleteOperation|TestCmdService_MultipleDataTypes)$' \
   ./test/integration/raft ./test/integration/command

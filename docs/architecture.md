@@ -60,7 +60,8 @@ one operation. The [handler](../internal/transport/handler/command.go)
 maps errors such as a follower write to gRPC status and details. A normal
 response can also carry `success=false` and an error. Read both channels.
 
-The processor checks the key and value wrapper. The leader batches writes
+Before batching, the processor checks the key and requires a selected
+value type for SET. The leader batches writes
 until 35 commands or 20 ms by default. A flush filters expired callers,
 then a goroutine registers each remaining reply channel by client-supplied
 `event_id` and proposes one encoded batch. The proposal inherits the earliest
