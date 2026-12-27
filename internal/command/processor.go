@@ -9,6 +9,7 @@ import (
 	"pulsardb/internal/metrics"
 	"pulsardb/internal/raft/coordinator"
 	"pulsardb/internal/transport/gen/command"
+	"reflect"
 	"sync"
 	"time"
 )
@@ -167,7 +168,9 @@ func (s *Processor) validate(req *commandeventspb.CommandEventRequest) error {
 			return fmt.Errorf("%w: %s does not accept a value", ErrInvalidCommand, req.Type)
 		}
 	case commandeventspb.CommandEventType_SET:
-		if req.Value.GetValue() == nil {
+		// A Go caller can supply a typed nil oneof pointer. It encodes as an empty wrapper.
+		value := req.Value.GetValue()
+		if value == nil || reflect.ValueOf(value).IsNil() {
 			return fmt.Errorf("%w: SET requires a value", ErrInvalidCommand)
 		}
 	default:

@@ -21,8 +21,9 @@ type setProposer struct {
 	sm        *statemachine.StateMachine
 }
 
-func (p setProposer) LeaderID() uint64 { return 1 }
-func (p setProposer) IsLeader() bool   { return true }
+func (setProposer) Done() <-chan struct{} { return nil }
+func (p setProposer) LeaderID() uint64    { return 1 }
+func (p setProposer) IsLeader() bool      { return true }
 func (p setProposer) Propose(_ context.Context, data []byte) error {
 	p.proposals <- data
 	return p.sm.Apply(data)
@@ -53,7 +54,11 @@ func TestSetRejectsMissingVariantBeforeBatching(t *testing.T) {
 		var firstErr error
 		go func() { firstResp, firstErr = processor.ProcessCommand(ctx, first) }()
 		synctest.Wait() // The first caller is waiting and the batch timer has not fired.
-		for _, req := range []*pb.CommandEventRequest{set(2, "missing", nil), set(3, "empty", &pb.CommandEventValue{})} {
+		for _, req := range []*pb.CommandEventRequest{
+			set(2, "missing", nil),
+			set(3, "empty", &pb.CommandEventValue{}),
+			set(5, "typed-nil", &pb.CommandEventValue{Value: (*pb.CommandEventValue_BoolValue)(nil)}),
+		} {
 			resp, err := processor.ProcessCommand(ctx, req)
 			require.ErrorIs(t, err, ErrInvalidCommand, "key %s, response %v", req.Key, resp)
 			require.Nil(t, resp)

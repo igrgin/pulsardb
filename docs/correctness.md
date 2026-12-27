@@ -100,7 +100,8 @@ proposal leaves the outcome unknown. A later GET shows the current value
 but cannot, on its own, identify which caller wrote it.
 
 - **Failure isolation.** A SET with a missing value or an empty wrapper
-  returns `InvalidArgument` before batching. The [command test](../internal/command/set_validation_test.go)
+  returns `InvalidArgument` before batching. The processor also rejects
+  typed nil wrappers from direct Go callers. The [command test](../internal/command/set_validation_test.go)
   checks the proposed batch, both valid replies and stored values. The
   [snapshot test](../test/integration/command/set_snapshot_test.go) checks
   that false, integer and double zero, an empty string and empty bytes
