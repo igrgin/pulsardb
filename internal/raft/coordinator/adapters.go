@@ -56,6 +56,10 @@ func (a *RaftNodeAdapter) Advance() {
 	a.node.RaftNode().Advance()
 }
 
+func (a *RaftNodeAdapter) ReportSnapshot(id uint64, status etcdraft.SnapshotStatus) {
+	a.node.ReportSnapshot(id, status)
+}
+
 func (a *RaftNodeAdapter) TransferLeadership(ctx context.Context, lead, transferee uint64) {
 	a.node.RaftNode().TransferLeadership(ctx, lead, transferee)
 }
@@ -174,6 +178,10 @@ func (s *WALStorageAdapter) SaveSnapshot(snap raftpb.Snapshot) error {
 
 func (s *WALStorageAdapter) Compact(index uint64) error {
 	return s.storage.Compact(index)
+}
+
+func (s *WALStorageAdapter) Term(index uint64) (uint64, error) {
+	return s.storage.RaftStorage().Term(index)
 }
 
 func (s *WALStorageAdapter) SnapshotIndex() uint64 {

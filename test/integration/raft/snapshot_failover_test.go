@@ -200,3 +200,129 @@ func TestSlowPromotionLeaseRead(t *testing.T) {
 		t.Fatal("learner shutdown blocked after forwarded GET")
 	}
 }
+
+// A replacement leader can have a snapshot older than the learner's admission.
+// Raft rejects that image on the learner even with the correct peer addresses.
+func TestLearnerAfterSnapshotFailover(t *testing.T) {
+	for _, empty := range []bool{false, true} {
+		name := "mutations"
+		if empty {
+			name = "empty"
+		}
+		t.Run(name, func(t *testing.T) {
+			cfg := helper.DefaultConfig
+			cfg.TickInterval = 50 * time.Millisecond
+			cfg.PromotionCheckInterval = time.Hour
+			history := recordSnapshots(&cfg)
+			c := helper.NewCluster(t, &cfg, "info")
+			c.StartNodes(3, 10, false)
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			original, err := c.WaitForLeaderConvergence(5 * time.Second)
+			require.NoError(t, err)
+
+			want := map[string]string{}
+			absent := []string{"never-written"}
+			set := func(k, v string) {
+				t.Helper()
+				require.NoError(t, c.Set(ctx, k, v))
+				want[k] = v
+			}
+			remove := func(k string) {
+				t.Helper()
+				require.NoError(t, c.Delete(ctx, k))
+				delete(want, k)
+				absent = append(absent, k)
+			}
+			set("updated", "before")
+			set("deleted", "before")
+			index := c.GetNode(original).RaftNode.Storage().HardState().Commit
+			require.NoError(t, c.WaitForApplied(index, 5*time.Second))
+			voters := []uint64{1, 2, 3}
+			peers := make(map[uint64]string)
+			images := make(map[uint64]raftpb.Snapshot)
+			var sources []uint64
+			for _, id := range voters {
+				n := c.GetNode(id)
+				peers[id] = n.RaftAddr
+				if id != original {
+					sources = append(sources, id)
+					require.NoError(t, n.Coordinator.TriggerSnapshot())
+					images[id] = history.requireSavedSnapshot(t, n, index, voters, nil)
+					requireSnapshotData(t, n, want)
+				}
+			}
+
+			const learner = 4
+			raftAddr, clientAddr, err := c.AddNewNode(learner)
+			require.NoError(t, err)
+			require.NoError(t, c.StopNode(learner))
+			set("updated", "after")
+			remove("deleted")
+			require.NoError(t, c.GetNode(original).Coordinator.ProposeAddLearnerNode(ctx, learner, raftAddr, clientAddr))
+			require.Eventually(t, func() bool {
+				return len(c.GetNode(original).RaftNode.ConfState().Learners) == 1
+			}, 5*time.Second, 20*time.Millisecond)
+			if empty {
+				remove("updated")
+			} else {
+				set("added", "after-admission")
+			}
+			commit := c.GetNode(original).RaftNode.Storage().HardState().Commit
+			require.NoError(t, c.WaitForApplied(commit, 5*time.Second))
+			for _, id := range sources {
+				require.Equal(t, []uint64{learner}, c.GetNode(id).RaftNode.Storage().ConfState().Learners)
+				require.NoError(t, c.StopNode(id))
+			}
+			require.NoError(t, c.StopNode(original))
+			for _, id := range sources {
+				require.NoError(t, c.RestartNode(id))
+				require.False(t, c.GetNode(id).IsLeaseBased)
+				require.False(t, c.GetNode(id).RaftNode.IsJoining)
+				addr, _ := c.GetNode(id).RaftNode.GetPeerAddrs(learner)
+				require.Equal(t, raftAddr, addr)
+			}
+			leader, err := c.WaitForLeaderConvergence(8 * time.Second)
+			require.NoError(t, err)
+			require.NoError(t, c.WaitForApplied(commit+1, 5*time.Second))
+			source := c.GetNode(leader).RaftNode.Storage().RaftStorage()
+			before, err := source.Snapshot()
+			require.NoError(t, err)
+			require.Equal(t, images[leader], before)
+
+			require.NoError(t, c.StartNode(learner, raftAddr, clientAddr, peers, true, false))
+			joined := c.GetNode(learner)
+			require.False(t, joined.IsLeaseBased)
+			require.True(t, joined.RaftNode.IsJoining)
+			err = c.WaitForApplied(commit+1, 7*time.Second)
+			t.Logf("source %d saved %d, learner installed %d and applied %d/%d, progress %+v", leader,
+				index, joined.RaftNode.Storage().SnapshotIndex(), joined.Coordinator.LastApplied(), commit+1,
+				c.GetNode(leader).RaftNode.Status().Progress[learner])
+			require.NoError(t, err)
+			installed, err := joined.RaftNode.Storage().RaftStorage().Snapshot()
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, installed.Metadata.Index, commit)
+			term, err := source.Term(installed.Metadata.Index)
+			require.NoError(t, err)
+			require.Equal(t, term, installed.Metadata.Term)
+			require.ElementsMatch(t, voters, installed.Metadata.ConfState.Voters)
+			require.Equal(t, []uint64{learner}, installed.Metadata.ConfState.Learners)
+			requireSnapshotData(t, joined, want)
+			after, err := source.Snapshot()
+			require.NoError(t, err)
+			require.Equal(t, before, after)
+			active := append(sources, uint64(learner))
+			requireSnapshotClients(t, ctx, c, active, want, absent)
+
+			set("fresh", "after-transfer")
+			require.NoError(t, c.WaitForApplied(c.GetNode(leader).RaftNode.Storage().HardState().Commit, 5*time.Second))
+			require.NoError(t, c.RestartNode(learner))
+			require.False(t, c.GetNode(learner).IsLeaseBased)
+			require.False(t, c.GetNode(learner).RaftNode.IsJoining)
+			_, err = c.WaitForLeaderConvergence(5 * time.Second)
+			require.NoError(t, err)
+			require.Equal(t, installed.Metadata.Index, c.GetNode(learner).RaftNode.Storage().SnapshotIndex())
+			requireSnapshotClients(t, ctx, c, active, want, absent)
+		})
+	}
+}

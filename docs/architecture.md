@@ -86,8 +86,9 @@ coordinator performs these steps in order.
    skips per-write sync. `rd.MustSync` still triggers an explicit WAL sync
    before outbound messages. Membership and snapshot paths also sync
    separately. A failure returned by `SaveReady` stops the main loop.
-2. Enqueue outbound Raft messages. A peer processes incoming messages
-   through its own coordinator and persistence path.
+2. Check [snapshot recipients](#snapshots-and-restart) and enqueue outbound
+   Raft messages. A peer processes incoming messages through its own
+   coordinator and persistence path.
 3. Restore a received snapshot into the application store, then match
    returned read states with waiting requests.
 4. [Apply committed entries](../internal/raft/coordinator/apply.go). Normal
@@ -138,13 +139,13 @@ voters and learners in Raft's `ConfState`.
 The [Raft loop](../internal/raft/coordinator/loop.go) handles manual requests
 between Ready batches. When a leader [adds or promotes a peer](../internal/raft/coordinator/apply.go),
 it captures at the index of the change, before applying the next entry.
-This keeps the image, voter list and index together. Capture skips an empty
-keyspace. Snapshot work delays ticks, incoming messages, heartbeats and
+This keeps the image, voter list and index together. Local capture skips an
+empty keyspace. Snapshot work delays ticks, incoming messages, heartbeats and
 subsequent writes. With the default 100 ms tick and 10 election ticks,
 followers can start an election after about a second without a heartbeat.
 
-Before manual or membership capture, a multi-voter leader suspends lease
-reads for the current term. A direct GET returns gRPC `Unavailable`.
+Before manual, membership or transfer capture, a multi-voter leader suspends
+lease reads for the current term. A direct GET returns gRPC `Unavailable`.
 The leader also rejects a follower's forwarded `MsgReadIndex`. That peer
 RPC error leaves the follower without a read index. Quorum reads use the
 client's deadline when supplied. Otherwise the coordinator limits the wait
@@ -189,9 +190,22 @@ flowchart TD
 Two recovery paths must agree. [Storage replay](../internal/raft/storage.go)
 reconstructs the log and reports the larger of snapshot index and commit
 as applied to Raft. Raft reads the hard state and latest saved membership
-through `InitialState`, even when the WAL contains no snapshot. A snapshot
-sent to a lagging peer retains the captured bytes, index, term, voters and
-learners. Replication continues with the entry after that index.
+through `InitialState`, even when the WAL contains no snapshot. A peer named
+in the saved snapshot receives its original bytes, index, term, voters and
+learners, even if a learner has since become a voter.
+
+Raft rejects a snapshot that omits the recipient. For a member admitted
+after capture, the [coordinator](../internal/raft/coordinator/snapshot_transfer.go)
+serializes a separate image after saving the Ready and before applying its
+entries. It uses the last applied index, the log term at that index and the
+applied membership. The sender keeps its saved snapshot and log intact.
+If capture fails or the coordinator detected gaps during recovery or
+application, it withholds the new image and reports failure to Raft for retry.
+
+The recipient persists and restores the image, then replication continues
+after its index. An indexed zero-byte protobuf represents an empty keyspace.
+The recipient writes the empty file and clears any previous keys on install
+and restart.
 
 [Application recovery](../internal/raft/coordinator/apply.go) separately
 restores the original bytes and scans WAL records after the stored snapshot

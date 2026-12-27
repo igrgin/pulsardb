@@ -20,6 +20,7 @@ type WALStorage interface {
 	CreateSnapshot(index uint64, cs raftpb.ConfState, data []byte) (raftpb.Snapshot, error)
 	SaveSnapshot(snap raftpb.Snapshot) error
 	Compact(index uint64) error
+	Term(index uint64) (uint64, error)
 	SnapshotIndex() uint64
 	SnapshotData() []byte
 	EntriesAfter(index uint64) ([]raftpb.Entry, error)
@@ -34,6 +35,7 @@ type RaftNode interface {
 	Ready() <-chan etcdraft.Ready
 	Step(ctx context.Context, msg raftpb.Message) error
 	Advance()
+	ReportSnapshot(id uint64, status etcdraft.SnapshotStatus)
 	TransferLeadership(ctx context.Context, lead, transferee uint64)
 	ApplyConfChange(cc raftpb.ConfChange) *raftpb.ConfState
 	Stop()

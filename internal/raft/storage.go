@@ -291,10 +291,8 @@ func (s *Storage) SaveReady(rd etcdraft.Ready) error {
 }
 
 func (s *Storage) applyReceivedSnapshotLocked(snap raftpb.Snapshot) error {
-	if len(snap.Data) > 0 {
-		if err := s.saveSnapshotData(snap); err != nil {
-			return fmt.Errorf("save snapshot data: %w", err)
-		}
+	if err := s.saveSnapshotData(snap); err != nil {
+		return fmt.Errorf("save snapshot data: %w", err)
 	}
 
 	if err := s.appendRecordLocked(RecordTypeSnapshot, &snap.Metadata); err != nil {
@@ -365,10 +363,8 @@ func (s *Storage) SaveSnapshot(snap raftpb.Snapshot) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if len(snap.Data) > 0 {
-		if err := s.saveSnapshotData(snap); err != nil {
-			return fmt.Errorf("save snapshot data: %w", err)
-		}
+	if err := s.saveSnapshotData(snap); err != nil {
+		return fmt.Errorf("save snapshot data: %w", err)
 	}
 
 	if err := s.appendRecordLocked(RecordTypeSnapshot, &snap.Metadata); err != nil {

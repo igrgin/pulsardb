@@ -26,6 +26,7 @@ func (c *Coordinator) applyEntries(entries []raftpb.Entry) (uint64, error) {
 		case raftpb.EntryNormal:
 			c.applyNormalEntry(entry)
 		default:
+			c.transferUnsafe = true
 			slog.Warn("ignoring unsupported raft entry type",
 				"node_id", c.node.ID(),
 				"index", entry.Index,
@@ -51,6 +52,7 @@ func (c *Coordinator) applyNormalEntry(entry raftpb.Entry) {
 	metrics.CommandDuration.WithLabelValues("apply").Observe(time.Since(start).Seconds())
 
 	if err != nil {
+		c.transferUnsafe = true
 		metrics.CommandsTotal.WithLabelValues("apply", "error").Inc()
 		slog.Error("state machine apply failed",
 			"node_id", c.node.ID(),
@@ -65,6 +67,7 @@ func (c *Coordinator) applyNormalEntry(entry raftpb.Entry) {
 func (c *Coordinator) applyConfChange(entry raftpb.Entry) {
 	var cc raftpb.ConfChange
 	if err := cc.Unmarshal(entry.Data); err != nil {
+		c.transferUnsafe = true
 		slog.Error("failed to unmarshal conf change",
 			"node_id", c.node.ID(),
 			"index", entry.Index,
@@ -81,9 +84,12 @@ func (c *Coordinator) applyConfChange(entry raftpb.Entry) {
 	)
 
 	confState := c.node.ApplyConfChange(cc)
-	if confState != nil {
+	if confState == nil {
+		c.transferUnsafe = true
+	} else {
 		c.node.SetConfState(*confState)
 		if err := c.node.Storage().SaveConfState(*confState); err != nil {
+			c.transferUnsafe = true
 			slog.Error("failed to persist confState",
 				"node_id", c.node.ID(),
 				"error", err,
@@ -117,12 +123,14 @@ func (c *Coordinator) applyConfChange(entry raftpb.Entry) {
 }
 
 func (c *Coordinator) recoverState() error {
+	// A restore or WAL read error can leave the store only partly rebuilt.
+	c.transferUnsafe = true
 	snapIndex := c.snapshotIndex()
 	snapData := c.snapshotData()
 
 	slog.Info("recovering state", "node_id", c.node.ID())
 
-	if len(snapData) > 0 {
+	if snapIndex != 0 {
 		if err := c.store.Restore(snapData); err != nil {
 			return fmt.Errorf("restore state machine from snapshot: %w", err)
 		}
@@ -134,6 +142,8 @@ func (c *Coordinator) recoverState() error {
 		return fmt.Errorf("get entries after snapshot: %w", err)
 	}
 
+	// Raft already regards the recovered prefix as applied at startup.
+	c.transferUnsafe = snapIndex+uint64(len(entries)) < c.node.Status().Applied
 	if len(entries) == 0 {
 		if snapIndex > c.LastApplied() {
 			c.SetLastApplied(snapIndex)
@@ -143,8 +153,12 @@ func (c *Coordinator) recoverState() error {
 	}
 
 	slog.Debug("replaying entries", "count", len(entries), "afterIndex", snapIndex)
-	for _, entry := range entries {
+	for i, entry := range entries {
+		if entry.Index != snapIndex+uint64(i)+1 {
+			c.transferUnsafe = true
+		}
 		if err := c.replayEntry(entry); err != nil {
+			c.transferUnsafe = true
 			slog.Error("failed to replay entry",
 				"node_id", c.node.ID(),
 				"index", entry.Index,
@@ -191,6 +205,7 @@ func (c *Coordinator) replayEntry(entry raftpb.Entry) error {
 		return c.applyToStorage(&req)
 
 	default:
+		c.transferUnsafe = true
 		return nil
 	}
 }
@@ -216,18 +231,14 @@ func (c *Coordinator) applyLeaderSnapshot(snap raftpb.Snapshot) error {
 		"data_size", len(snap.Data),
 	)
 
-	if len(snap.Data) > 0 {
-		if err := c.store.Restore(snap.Data); err != nil {
-			slog.Error("failed to restore from snapshot", "node_id", c.node.ID(), "error", err)
-			return err
-		}
-		slog.Info("application state restored from snapshot", "node_id", c.node.ID())
-	} else {
-		slog.Warn("snapshot has no data, skipping application restore",
-			"node_id", c.node.ID(),
-			"index", snap.Metadata.Index,
-		)
+	// An indexed snapshot with a zero-byte protobuf replaces the store
+	// with an empty keyspace, including on a previously populated peer.
+	if err := c.store.Restore(snap.Data); err != nil {
+		slog.Error("failed to restore from snapshot", "node_id", c.node.ID(), "error", err)
+		return err
 	}
+	c.transferUnsafe = false
+	slog.Info("application state restored from snapshot", "node_id", c.node.ID())
 
 	c.node.SetConfState(snap.Metadata.ConfState)
 	c.SetLastApplied(snap.Metadata.Index)
