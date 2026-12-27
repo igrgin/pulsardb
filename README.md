@@ -32,7 +32,7 @@ with the evidence behind them.
 
 ## Quick start
 
-Use Go 1.25, Make, a C compiler for race detection and a Bash shell.
+Use Go 1.27.5 or later, Make, a C compiler for race detection and a Bash shell.
 Install [grpcurl](https://github.com/fullstorydev/grpcurl) for the client examples.
 Run the following from the repository root in one shell.
 
